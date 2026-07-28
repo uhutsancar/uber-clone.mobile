@@ -14,17 +14,24 @@ export async function POST(request: Request) {
 
     const response = await sql`
       INSERT INTO users (
-        name, 
-        email, 
+        name,
+        email,
         clerk_id
-      ) 
+      )
       VALUES (
-        ${name}, 
+        ${name},
         ${email},
         ${clerkId}
-     );`;
-    return new Response(JSON.stringify({ data: response }), {
-      status: 201,
+      )
+      ON CONFLICT (email)
+      DO UPDATE SET
+        name = EXCLUDED.name,
+        clerk_id = EXCLUDED.clerk_id
+      RETURNING *;
+    `;
+
+    return Response.json({ data: response[0] ?? response }, {
+      status: 200,
     });
   } catch (error) {
     console.error("Error creating user:", error);

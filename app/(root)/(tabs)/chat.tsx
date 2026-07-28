@@ -5,17 +5,28 @@ import { images } from "@/constants";
 
 const Chat = () => {
   return (
-    <SafeAreaView className="flex-1 bg-white p-5">
-      <ScrollView contentContainerStyle={{ flexGrow: 1 }}>
+    <SafeAreaView
+      className="flex-1 bg-white"
+      edges={["top", "left", "right"]}
+    >
+      <ScrollView
+        contentContainerStyle={{
+          alignSelf: "center",
+          flexGrow: 1,
+          maxWidth: 900,
+          padding: 20,
+          width: "100%",
+        }}
+      >
         <Text className="text-2xl font-JakartaBold">Chat</Text>
-        <View className="flex-1 h-fit flex justify-center items-center">
+        <View className="flex-1 items-center justify-center py-8">
           <Image
             source={images.message}
             alt="message"
             className="w-full h-40"
             resizeMode="contain"
           />
-          <Text className="text-3xl font-JakartaBold mt-3">
+          <Text className="mt-3 text-center text-3xl font-JakartaBold">
             No Messages Yet
           </Text>
           <Text className="text-base mt-2 text-center px-7">

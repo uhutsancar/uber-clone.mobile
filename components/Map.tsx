@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from "react";
 import { ActivityIndicator, Platform, Text, View } from "react-native";
 import MapView, { Marker, PROVIDER_DEFAULT } from "react-native-maps";
+import MapViewDirections from "react-native-maps-directions";
 
 import { icons } from "@/constants";
+import { useFetch } from "@/lib/fetch";
 import {
   calculateDriverTimes,
   calculateRegion,
@@ -10,10 +12,8 @@ import {
 } from "@/lib/map";
 import { useDriverStore, useLocationStore } from "@/store";
 import { MarkerData, Driver } from "@/types/type";
-import { useFetch } from "@/lib/fetch";
-import MapViewDirections from "react-native-maps-directions";
 
-const directionsAPI = process.env.EXPO_PUBLIC_DIRECTIONS_API_KEY;
+const directionsAPI = process.env.EXPO_PUBLIC_GOOGLE_API_KEY;
 
 const Map = () => {
   const { data: drivers, loading, error } = useFetch<Driver[]>("/(api)/driver");
@@ -31,7 +31,7 @@ const Map = () => {
 
   useEffect(() => {
     if (Array.isArray(drivers)) {
-      if (!userLatitude || !userLongitude) return;
+      if (userLatitude == null || userLongitude == null) return;
 
       const newMarkers = generateMarkersFromData({
         data: drivers,
@@ -46,8 +46,10 @@ const Map = () => {
   useEffect(() => {
     if (
       markers.length > 0 &&
-      destinationLatitude !== undefined &&
-      destinationLongitude !== undefined
+      userLatitude != null &&
+      userLongitude != null &&
+      destinationLatitude != null &&
+      destinationLongitude != null
     ) {
       calculateDriverTimes({
         markers,
@@ -55,11 +57,20 @@ const Map = () => {
         userLongitude,
         destinationLatitude,
         destinationLongitude,
-      }).then((drivers) => {
-        setDrivers(drivers as MarkerData[]);
+      }).then((driversWithTimes) => {
+        if (driversWithTimes) {
+          setDrivers(driversWithTimes);
+        }
       });
     }
-  }, [markers, destinationLatitude, destinationLongitude]);
+  }, [
+    destinationLatitude,
+    destinationLongitude,
+    markers,
+    setDrivers,
+    userLatitude,
+    userLongitude,
+  ]);
 
   const region = calculateRegion({
     userLatitude,
@@ -68,17 +79,17 @@ const Map = () => {
     destinationLongitude,
   });
 
-  if (loading || (!userLatitude && !userLongitude))
+  if (loading || userLatitude == null || userLongitude == null)
     return (
-      <View className="flex justify-between items-center w-full">
+      <View className="flex-1 items-center justify-center">
         <ActivityIndicator size="small" color="#000" />
       </View>
     );
 
   if (error)
     return (
-      <View className="flex justify-between items-center w-full">
-        <Text>Error: {error}</Text>
+      <View className="flex-1 items-center justify-center px-5">
+        <Text className="text-center">Map could not be loaded: {error}</Text>
       </View>
     );
 
@@ -107,32 +118,34 @@ const Map = () => {
         />
       ))}
 
-      {destinationLatitude && destinationLongitude && (
-        <>
-          <Marker
-            key="destination"
-            coordinate={{
-              latitude: destinationLatitude,
-              longitude: destinationLongitude,
-            }}
-            title="Destination"
-            image={icons.pin}
-          />
-          <MapViewDirections
-            origin={{
-              latitude: userLatitude!,
-              longitude: userLongitude!,
-            }}
-            destination={{
-              latitude: destinationLatitude,
-              longitude: destinationLongitude,
-            }}
-            apikey={process.env.EXPO_PUBLIC_GOOGLE_API_KEY}
-            strokeColor="#0286FF"
-            strokeWidth={3}
-          />
-        </>
-      )}
+      {destinationLatitude != null &&
+        destinationLongitude != null &&
+        directionsAPI && (
+          <>
+            <Marker
+              key="destination"
+              coordinate={{
+                latitude: destinationLatitude,
+                longitude: destinationLongitude,
+              }}
+              title="Destination"
+              image={icons.pin}
+            />
+            <MapViewDirections
+              origin={{
+                latitude: userLatitude,
+                longitude: userLongitude,
+              }}
+              destination={{
+                latitude: destinationLatitude,
+                longitude: destinationLongitude,
+              }}
+              apikey={directionsAPI}
+              strokeColor="#0286FF"
+              strokeWidth={3}
+            />
+          </>
+        )}
     </MapView>
   );
 };

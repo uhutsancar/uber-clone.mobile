@@ -30,8 +30,23 @@ const Payment = ({
 
   const { userId } = useAuth();
   const [success, setSuccess] = useState<boolean>(false);
+  const [isProcessing, setIsProcessing] = useState(false);
 
   const openPaymentSheet = async () => {
+    if (isProcessing) return;
+
+    if (
+      userLatitude === null ||
+      userLongitude === null ||
+      destinationLatitude === null ||
+      destinationLongitude === null
+    ) {
+      Alert.alert("Missing location", "Please select pickup and destination.");
+      return;
+    }
+
+    setIsProcessing(true);
+
     try {
       await initializePaymentSheet();
 
@@ -63,6 +78,8 @@ const Payment = ({
       setSuccess(true);
     } catch (e) {
       Alert.alert("Payment init/present error", String(e));
+    } finally {
+      setIsProcessing(false);
     }
   };
 
@@ -91,8 +108,9 @@ const Payment = ({
   return (
     <>
       <CustomButton
-        title="Confirm Ride"
-        className="my-10"
+        title={isProcessing ? "Processing..." : "Confirm Ride"}
+        className={`my-8 ${isProcessing ? "opacity-60" : ""}`}
+        disabled={isProcessing}
         onPress={openPaymentSheet}
       />
 
@@ -100,7 +118,10 @@ const Payment = ({
         isVisible={success}
         onBackdropPress={() => setSuccess(false)}
       >
-        <View className="flex flex-col items-center justify-center bg-white p-7 rounded-2xl">
+        <View
+          className="w-full self-center items-center justify-center rounded-2xl bg-white p-7"
+          style={{ maxWidth: 520 }}
+        >
           <Image source={images.check} className="w-28 h-28 mt-5" />
           <Text className="text-2xl text-center font-JakartaBold mt-5">
             Booking placed successfully

@@ -1,5 +1,6 @@
-import { ButtonProps } from "@/types/type";
 import { Text, TouchableOpacity } from "react-native";
+
+import { ButtonProps } from "@/types/type";
 
 const getBgVariantStyle = (variant: ButtonProps["bgVariant"]) => {
   switch (variant) {
@@ -50,7 +51,9 @@ const CustomButton = ({
 }: ButtonProps) => (
   <TouchableOpacity
     onPress={onPress}
-    className={`w-full rounded-full p-3  flex flex-row justify-center items-center shadow-md shadow-neutral-400/70 ${getBgVariantStyle(bgVariant)}  ${className}`}
+    accessibilityRole="button"
+    activeOpacity={0.8}
+    className={`min-h-[52px] w-full flex-row items-center justify-center rounded-full px-5 py-3 shadow-md shadow-neutral-400/70 ${getBgVariantStyle(bgVariant)} ${className ?? ""}`}
     {...props}
   >
     {IconLeft && <IconLeft />}

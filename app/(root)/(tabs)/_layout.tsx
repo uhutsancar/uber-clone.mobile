@@ -1,5 +1,6 @@
 import { Tabs } from "expo-router";
 import { Image, ImageSourcePropType, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { icons } from "@/constants";
 
@@ -11,42 +12,48 @@ const TabIcon = ({
   focused: boolean;
 }) => (
   <View
-    className={`flex flex-row justify-center items-center rounded-full ${focused ? "bg-general-400" : ""}`}
+    className={`h-12 w-12 items-center justify-center rounded-full ${
+      focused ? "bg-general-400" : ""
+    }`}
   >
-    <View
-      className={`rounded-full w-12 h-12  items-center justify-center ${focused ? "bg-general-400" : ""}`}
-    >
-      <Image
-        source={source}
-        tintColor="white"
-        resizeMode="contain"
-        className="w-7 h-7"
-      />
-    </View>
+    <Image
+      source={source}
+      tintColor="white"
+      resizeMode="contain"
+      className="h-7 w-7"
+    />
   </View>
 );
 
 export default function Layout() {
+  const insets = useSafeAreaInsets();
+
   return (
     <Tabs
       initialRouteName="home"
       screenOptions={{
+        headerShown: false,
         tabBarActiveTintColor: "white",
         tabBarInactiveTintColor: "white",
         tabBarShowLabel: false,
+        tabBarHideOnKeyboard: true,
         tabBarStyle: {
-        backgroundColor: "#333333",
-          borderRadius: 50,
-          overflow: "hidden",
-          marginHorizontal: 20,
-          marginBottom: 20,
-          height: 78,
-          display: "flex",
-          justifyContent: "space-between",
           alignItems: "center",
-          flexDirection: "row",
-          position: "absolute",
-      
+          backgroundColor: "#333333",
+          borderTopLeftRadius: 28,
+          borderTopRightRadius: 28,
+          borderTopWidth: 0,
+          elevation: 12,
+          height: 64 + insets.bottom,
+          paddingBottom: Math.max(insets.bottom, 8),
+          paddingTop: 6,
+          shadowColor: "#000",
+          shadowOffset: { width: 0, height: -3 },
+          shadowOpacity: 0.12,
+          shadowRadius: 8,
+        },
+        tabBarItemStyle: {
+          minHeight: 48,
         },
       }}
     >
@@ -54,7 +61,6 @@ export default function Layout() {
         name="home"
         options={{
           title: "Home",
-          headerShown: false,
           tabBarIcon: ({ focused }) => (
             <TabIcon source={icons.home} focused={focused} />
           ),
@@ -64,7 +70,6 @@ export default function Layout() {
         name="rides"
         options={{
           title: "Rides",
-          headerShown: false,
           tabBarIcon: ({ focused }) => (
             <TabIcon source={icons.list} focused={focused} />
           ),
@@ -74,7 +79,6 @@ export default function Layout() {
         name="chat"
         options={{
           title: "Chat",
-          headerShown: false,
           tabBarIcon: ({ focused }) => (
             <TabIcon source={icons.chat} focused={focused} />
           ),
@@ -84,7 +88,6 @@ export default function Layout() {
         name="profile"
         options={{
           title: "Profile",
-          headerShown: false,
           tabBarIcon: ({ focused }) => (
             <TabIcon source={icons.profile} focused={focused} />
           ),

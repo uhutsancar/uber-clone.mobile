@@ -1,7 +1,7 @@
-import { useOAuth, useAuth } from "@clerk/clerk-expo";
+import { useAuth, useOAuth } from "@clerk/clerk-expo";
 import { router } from "expo-router";
+import { useEffect, useState } from "react";
 import { Alert, Image, Text, View } from "react-native";
-import { useEffect } from "react";
 
 import CustomButton from "@/components/CustomButton";
 import { icons } from "@/constants";
@@ -9,9 +9,9 @@ import { googleOAuth } from "@/lib/auth";
 
 const OAuth = () => {
   const { startOAuthFlow } = useOAuth({ strategy: "oauth_google" });
-  const { isSignedIn } = useAuth(); // Clerk session state
+  const { isSignedIn } = useAuth();
+  const [isProcessing, setIsProcessing] = useState(false);
 
-  // 🔑 Eğer kullanıcı giriş yaptıysa otomatik olarak home’a yönlendir
   useEffect(() => {
     if (isSignedIn) {
       router.replace("/(root)/(tabs)/home");
@@ -19,41 +19,57 @@ const OAuth = () => {
   }, [isSignedIn]);
 
   const handleGoogleSignIn = async () => {
-    const result = await googleOAuth(startOAuthFlow);
-
-    if (result.success) {
-      Alert.alert("Success", "Login successful! Redirecting...");
-      return; // yönlendirme useEffect ile yapılacak
+    if (isSignedIn) {
+      router.replace("/(root)/(tabs)/home");
+      return;
     }
 
-    if (result.code === "session_exists") {
-      Alert.alert("Success", "Session exists. Redirecting...");
-      return; // yönlendirme yine useEffect ile yapılacak
-    }
+    if (isProcessing) return;
 
-    Alert.alert("Error", result.message);
+    setIsProcessing(true);
+
+    try {
+      const result = await googleOAuth(startOAuthFlow);
+
+      if (result.success) {
+        Alert.alert("Success", "Login successful! Redirecting...");
+        return;
+      }
+
+      if (result.code === "session_exists") {
+        router.replace("/(root)/(tabs)/home");
+        return;
+      }
+
+      Alert.alert("Error", result.message || "Google sign in failed.");
+    } finally {
+      setIsProcessing(false);
+    }
   };
 
   return (
     <View>
-      <View className="flex flex-row justify-center items-center mt-4 gap-x-3">
-        <View className="flex-1 h-[1px] bg-general-100" />
+      <View className="mt-4 flex-row items-center justify-center gap-x-3">
+        <View className="h-[1px] flex-1 bg-general-100" />
         <Text className="text-lg">Or</Text>
-        <View className="flex-1 h-[1px] bg-general-100" />
+        <View className="h-[1px] flex-1 bg-general-100" />
       </View>
 
       <CustomButton
-        title="Log In with Google"
-        className="mt-5 w-full shadow-none"
+        title={isProcessing ? "Connecting..." : "Log In with Google"}
+        className={`mt-5 w-full shadow-none ${
+          isProcessing ? "opacity-60" : ""
+        }`}
         IconLeft={() => (
           <Image
             source={icons.google}
             resizeMode="contain"
-            className="w-5 h-5 mx-2"
+            className="mx-2 h-5 w-5"
           />
         )}
         bgVariant="outline"
         textVariant="primary"
+        disabled={isProcessing}
         onPress={handleGoogleSignIn}
       />
     </View>

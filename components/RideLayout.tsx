@@ -1,41 +1,59 @@
-import { Image, Text, TouchableOpacity, View } from "react-native";
-import React, { useRef } from "react";
-import { GestureHandlerRootView } from "react-native-gesture-handler";
 import BottomSheet, {
   BottomSheetScrollView,
   BottomSheetView,
 } from "@gorhom/bottom-sheet";
 import { router } from "expo-router";
+import React, { useRef } from "react";
+import { Image, Text, TouchableOpacity, View } from "react-native";
+import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
 import { icons } from "@/constants";
+
 import Map from "./Map";
+
 const RideLayout = ({
   title,
   children,
   snapPoints,
   index,
+  scrollable = false,
 }: {
   title: string;
   children: React.ReactNode;
   snapPoints?: string[];
   index?: number;
+  scrollable?: boolean;
 }) => {
-  const BottomSheetRef = useRef<BottomSheet>(null);
+  const bottomSheetRef = useRef<BottomSheet>(null);
+  const insets = useSafeAreaInsets();
 
   return (
-    <GestureHandlerRootView>
+    <GestureHandlerRootView style={{ flex: 1 }}>
       <View className="flex-1 bg-white">
-        <View className="flex flex-col h-screen bg-blue-500">
-          <View className="flex  flex-row absolute z-10 top-16 items-center justify-start px-5">
-            <TouchableOpacity onPress={() => router.back()}>
-              <View className="w-10 h-10 bg-white rounded-full items-center justify-center ">
+        <View className="flex-1 bg-blue-500">
+          <View
+            className="absolute z-10 flex-row items-center px-5"
+            style={{ top: insets.top + 12 }}
+          >
+            <TouchableOpacity
+              onPress={() => router.back()}
+              accessibilityRole="button"
+              accessibilityLabel="Go back"
+              hitSlop={8}
+            >
+              <View className="h-11 w-11 items-center justify-center rounded-full bg-white">
                 <Image
                   source={icons.backArrow}
                   resizeMode="contain"
-                  className="w-6 h-6 "
+                  className="h-6 w-6"
                 />
               </View>
             </TouchableOpacity>
-            <Text className="text-xl font-JakartaSemiBold ml-5 ">
+            <Text
+              className="ml-4 flex-shrink text-xl font-JakartaSemiBold"
+              numberOfLines={1}
+            >
               {title || "Go Back"}
             </Text>
           </View>
@@ -43,14 +61,40 @@ const RideLayout = ({
         </View>
 
         <BottomSheet
-          // keyboardBehavior="extend"
-          ref={BottomSheetRef}
+          ref={bottomSheetRef}
           snapPoints={snapPoints || ["40%", "70%"]}
-          index={index || 0}
+          index={index ?? 0}
+          enableDynamicSizing={false}
+          keyboardBehavior="interactive"
+          keyboardBlurBehavior="restore"
+          enableBlurKeyboardOnGesture
+          android_keyboardInputMode="adjustResize"
+          topInset={insets.top}
         >
-          <BottomSheetView style={{ flex: 1, padding: 20 }}>
-            {children}
-          </BottomSheetView>
+          {scrollable ? (
+            <BottomSheetScrollView
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="interactive"
+              contentContainerStyle={{
+                paddingHorizontal: 20,
+                paddingTop: 12,
+                paddingBottom: insets.bottom + 24,
+              }}
+            >
+              {children}
+            </BottomSheetScrollView>
+          ) : (
+            <BottomSheetView
+              style={{
+                flex: 1,
+                paddingHorizontal: 20,
+                paddingTop: 12,
+                paddingBottom: insets.bottom + 16,
+              }}
+            >
+              {children}
+            </BottomSheetView>
+          )}
         </BottomSheet>
       </View>
     </GestureHandlerRootView>

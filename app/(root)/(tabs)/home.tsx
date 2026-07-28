@@ -1,15 +1,15 @@
-import { useUser } from "@clerk/clerk-expo";
-import { useAuth } from "@clerk/clerk-expo";
+import { useAuth, useUser } from "@clerk/clerk-expo";
 import * as Location from "expo-location";
 import { router } from "expo-router";
-import { useState, useEffect } from "react";
+import { useEffect } from "react";
 import {
-  Text,
-  View,
-  TouchableOpacity,
-  Image,
-  FlatList,
   ActivityIndicator,
+  FlatList,
+  Image,
+  Text,
+  TouchableOpacity,
+  useWindowDimensions,
+  View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
@@ -24,44 +24,52 @@ import { Ride } from "@/types/type";
 const Home = () => {
   const { user } = useUser();
   const { signOut } = useAuth();
-
+  const { width } = useWindowDimensions();
   const { setUserLocation, setDestinationLocation } = useLocationStore();
+  const mapHeight = Math.min(360, Math.max(240, width * 0.7));
 
-  const handleSignOut = () => {
-    signOut();
-    router.replace("/(auth)/sign-in");
-  };
-
-  const [hasPermission, setHasPermission] = useState<boolean>(false);
-
-  const {
-    data: recentRides,
-    loading,
-    error,
-  } = useFetch<Ride[]>(`/(api)/ride/${user?.id}`);
+  const { data: recentRides, loading } = useFetch<Ride[]>(
+    `/(api)/ride/${user?.id}`,
+  );
 
   useEffect(() => {
-    (async () => {
-      let { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== "granted") {
-        setHasPermission(false);
-        return;
+    let isMounted = true;
+
+    const loadCurrentLocation = async () => {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+
+      if (status !== "granted" || !isMounted) return;
+
+      const location = await Location.getCurrentPositionAsync({});
+      const { latitude, longitude } = location.coords;
+      const addresses = await Location.reverseGeocodeAsync({
+        latitude,
+        longitude,
+      });
+      const currentAddress = addresses[0];
+      const address =
+        [currentAddress?.name, currentAddress?.region]
+          .filter(Boolean)
+          .join(", ") || "Current location";
+
+      if (isMounted) {
+        setUserLocation({ latitude, longitude, address });
       }
+    };
 
-      let location = await Location.getCurrentPositionAsync({});
+    loadCurrentLocation().catch((error) =>
+      console.error("Location error:", error),
+    );
 
-      const address = await Location.reverseGeocodeAsync({
-        latitude: location.coords?.latitude!,
-        longitude: location.coords?.longitude!,
-      });
+    return () => {
+      isMounted = false;
+    };
+  }, [setUserLocation]);
 
-      setUserLocation({
-        latitude: location.coords?.latitude,
-        longitude: location.coords?.longitude,
-        address: `${address[0].name}, ${address[0].region}`,
-      });
-    })();
-  }, []);
+  const handleSignOut = async () => {
+    await signOut();
+    router.replace("/(auth)/sign-in");
+  };
 
   const handleDestinationPress = (location: {
     latitude: number;
@@ -69,29 +77,36 @@ const Home = () => {
     address: string;
   }) => {
     setDestinationLocation(location);
-
     router.push("/(root)/find-ride");
   };
 
   return (
-    <SafeAreaView className="bg-general-500">
+    <SafeAreaView
+      className="flex-1 bg-general-500"
+      edges={["top", "left", "right"]}
+    >
       <FlatList
         data={recentRides?.slice(0, 5)}
         renderItem={({ item }) => <RideCard ride={item} />}
-        keyExtractor={(item, index) => index.toString()}
-        className="px-5"
+        keyExtractor={(item, index) => `${item.created_at}-${index}`}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        removeClippedSubviews={false}
         contentContainerStyle={{
-          paddingBottom: 100,
+          alignSelf: "center",
+          maxWidth: 900,
+          paddingBottom: 24,
+          paddingHorizontal: 20,
+          width: "100%",
         }}
         ListEmptyComponent={() => (
-          <View className="flex flex-col items-center justify-center">
+          <View className="items-center justify-center py-6">
             {!loading ? (
               <>
                 <Image
                   source={images.noResult}
-                  className="w-40 h-40"
-                  alt="No recent rides found"
+                  className="h-40 w-40"
+                  accessibilityLabel="No recent rides found"
                   resizeMode="contain"
                 />
                 <Text className="text-sm">No recent rides found</Text>
@@ -103,15 +118,21 @@ const Home = () => {
         )}
         ListHeaderComponent={
           <>
-            <View className="flex flex-row items-center justify-between my-5">
-              <Text className="text-2xl font-JakartaExtraBold">
-                Welcome {user?.firstName}👋
+            <View className="my-5 flex-row items-center">
+              <Text
+                className="mr-3 flex-1 text-2xl font-JakartaExtraBold"
+                numberOfLines={2}
+              >
+                Welcome {user?.firstName || ""} 👋
               </Text>
               <TouchableOpacity
                 onPress={handleSignOut}
-                className="justify-center items-center w-10 h-10 rounded-full bg-white"
+                className="h-11 w-11 items-center justify-center rounded-full bg-white"
+                accessibilityRole="button"
+                accessibilityLabel="Sign out"
+                hitSlop={6}
               >
-                <Image source={icons.out} className="w-4 h-4" />
+                <Image source={icons.out} className="h-4 w-4" />
               </TouchableOpacity>
             </View>
 
@@ -119,18 +140,20 @@ const Home = () => {
               icon={icons.search}
               containerStyle="bg-white shadow-md shadow-neutral-300"
               handlePress={handleDestinationPress}
+              zIndex={10}
             />
 
-            <>
-              <Text className="text-xl font-JakartaBold mt-5 mb-3">
-                Your current location
-              </Text>
-              <View className="flex flex-row items-center bg-transparent h-[300px]">
-                <Map />
-              </View>
-            </>
+            <Text className="mb-3 mt-5 text-xl font-JakartaBold">
+              Your current location
+            </Text>
+            <View
+              className="w-full overflow-hidden rounded-2xl bg-transparent"
+              style={{ height: mapHeight }}
+            >
+              <Map />
+            </View>
 
-            <Text className="text-xl font-JakartaBold mt-5 mb-3">
+            <Text className="mb-3 mt-5 text-xl font-JakartaBold">
               Recent Rides
             </Text>
           </>

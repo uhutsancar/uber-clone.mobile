@@ -35,7 +35,7 @@ export const calculateRegion = ({
   destinationLatitude?: number | null;
   destinationLongitude?: number | null;
 }) => {
-  if (!userLatitude || !userLongitude) {
+  if (userLatitude == null || userLongitude == null) {
     return {
       latitude: 40.2146237,
       longitude: 28.922387,
@@ -44,7 +44,7 @@ export const calculateRegion = ({
     };
   }
 
-  if (!destinationLatitude || !destinationLongitude) {
+  if (destinationLatitude == null || destinationLongitude == null) {
     return {
       latitude: userLatitude,
       longitude: userLongitude,
@@ -86,10 +86,11 @@ export const calculateDriverTimes = async ({
   destinationLongitude: number | null;
 }) => {
   if (
-    !userLatitude ||
-    !userLongitude ||
-    !destinationLatitude ||
-    !destinationLongitude
+    userLatitude == null ||
+    userLongitude == null ||
+    destinationLatitude == null ||
+    destinationLongitude == null ||
+    !directionsAPI
   )
     return;
 

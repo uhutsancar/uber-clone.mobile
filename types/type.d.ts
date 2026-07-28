@@ -1,4 +1,8 @@
-import { TextInputProps, TouchableOpacityProps } from "react-native";
+import {
+  ImageSourcePropType,
+  TextInputProps,
+  TouchableOpacityProps,
+} from "react-native";
 
 declare interface Driver {
   id: number;
@@ -63,10 +67,12 @@ declare interface ButtonProps extends TouchableOpacityProps {
 }
 
 declare interface GoogleInputProps {
-  icon?: string;
+  icon?: ImageSourcePropType;
   initialLocation?: string;
   containerStyle?: string;
   textInputBackgroundColor?: string;
+  isInsideBottomSheet?: boolean;
+  zIndex?: number;
   handlePress: ({
     latitude,
     longitude,
@@ -134,6 +140,6 @@ declare interface DriverStore {
 
 declare interface DriverCardProps {
   item: MarkerData;
-  selected: number;
+  selected: number | null;
   setSelected: () => void;
 }

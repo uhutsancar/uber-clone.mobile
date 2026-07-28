@@ -8,10 +8,19 @@ const Profile = () => {
   const { user } = useUser();
 
   return (
-    <SafeAreaView className="flex-1">
+    <SafeAreaView
+      className="flex-1 bg-general-500"
+      edges={["top", "left", "right"]}
+    >
       <ScrollView
-        className="px-5"
-        contentContainerStyle={{ paddingBottom: 120 }}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={{
+          alignSelf: "center",
+          maxWidth: 760,
+          paddingBottom: 24,
+          paddingHorizontal: 20,
+          width: "100%",
+        }}
       >
         <Text className="text-2xl font-JakartaBold my-5">My profile</Text>
 

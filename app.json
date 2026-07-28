@@ -1,20 +1,18 @@
 {
   "expo": {
     "name": "uber-clone.mobile",
-    "slug": "uber-clone.mobile",
+    "slug": "uber-clone-mobile",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "uberclonemobile",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
-    "assets": [
-  "./assets/fonts"
-],
     "ios": {
       "supportsTablet": true
     },
     "android": {
+      "softwareKeyboardLayoutMode": "pan",
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#ffffff"
@@ -23,7 +21,7 @@
     },
     "web": {
       "bundler": "metro",
-      "output": "static",
+      "output": "server",
       "favicon": "./assets/images/favicon.png"
     },
     "plugins": [
@@ -35,7 +33,10 @@
           "resizeMode": "contain",
           "backgroundColor": "#2f80ed"
         }
-      ]
+      ],
+      "expo-font",
+      "expo-secure-store",
+      "expo-web-browser"
     ],
     "experiments": {
       "typedRoutes": true

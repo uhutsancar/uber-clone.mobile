@@ -10,25 +10,29 @@ import { Ride } from "@/types/type";
 const Rides = () => {
   const { user } = useUser();
 
-  const {
-    data: recentRides,
-    loading,
-    error,
-  } = useFetch<Ride[]>(`/(api)/ride/${user?.id}`);
+  const { data: recentRides, loading } = useFetch<Ride[]>(
+    `/(api)/ride/${user?.id}`,
+  );
 
   return (
-    <SafeAreaView className="flex-1 bg-white">
+    <SafeAreaView
+      className="flex-1 bg-white"
+      edges={["top", "left", "right"]}
+    >
       <FlatList
         data={recentRides}
         renderItem={({ item }) => <RideCard ride={item} />}
         keyExtractor={(item, index) => index.toString()}
-        className="px-5"
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{
-          paddingBottom: 100,
+          alignSelf: "center",
+          maxWidth: 900,
+          paddingBottom: 24,
+          paddingHorizontal: 20,
+          width: "100%",
         }}
         ListEmptyComponent={() => (
-          <View className="flex flex-col items-center justify-center">
+          <View className="items-center justify-center py-6">
             {!loading ? (
               <>
                 <Image
