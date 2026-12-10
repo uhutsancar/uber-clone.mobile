@@ -4,6 +4,8 @@
   "workspaces": [
     "apps/*",
     "packages/*",
+    "services/*",
+    "tests/*",
     "tools/*"
   ],
   "engines": {
@@ -28,7 +30,12 @@
     "db:check": "docker compose run --rm --build migration check",
     "db:status": "docker compose run --rm migration status",
     "db:migrate": "docker compose run --rm migration migrate",
+    "db:logins": "docker compose run --rm --build db-logins",
     "test:db": "docker compose --profile test run --rm --build db-test && docker compose --profile test rm -sf test-postgres",
-    "dev:passenger": "npm run infra:up && npm run mobile:start"
+    "test:services": "node infra/scripts/test-services.mjs",
+    "core:up": "docker compose --profile core up -d --build ride && docker compose --profile core up -d --build --wait api-gateway identity driver routing-pricing",
+    "core:logs": "docker compose --profile core logs --tail 100 api-gateway identity driver",
+    "dev:passenger": "npm run infra:up && npm run mobile:start",
+    "test:kafka-restart": "node infra/scripts/kafka-restart-test.mjs"
   }
 }

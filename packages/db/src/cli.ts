@@ -1,11 +1,13 @@
 /**
- * Migration job: `check` (read-only smoke), `status` (read-only), `migrate`.
+ * Migration job: `check` (read-only smoke), `status` (read-only), `migrate`,
+ * `logins` (creates/updates the per-service login users from their URLs).
  * Run it once per deploy (compose `migration` service), never on service start.
  * Exit codes: 0 ok, 1 failure, 2 configuration, 3 blocked by a missing extension.
  */
 import { fileURLToPath } from "node:url";
 
-import { DbConfigError, describeTarget, loadDbConfig } from "./config.ts";
+import { DbConfigError, describeTarget, loadDbConfig, readSecret } from "./config.ts";
+import { SERVICE_LOGINS, provisionServiceLogin, type ServiceName } from "./logins.ts";
 import { MigrationBlockedError, loadMigrations, migrate, migrationStatus } from "./migrator.ts";
 import { createPool } from "./pool.ts";
 
@@ -38,8 +40,8 @@ async function check(client: import("pg").ClientBase) {
 
 async function main(): Promise<number> {
   const command = process.argv[2] ?? "status";
-  if (!["check", "status", "migrate"].includes(command)) {
-    console.error(`Unknown command ${command}; use check, status or migrate`);
+  if (!["check", "status", "migrate", "logins"].includes(command)) {
+    console.error(`Unknown command ${command}; use check, status, migrate or logins`);
     return 2;
   }
 
@@ -56,6 +58,18 @@ async function main(): Promise<number> {
   try {
     if (command === "check") {
       await check(client);
+      return 0;
+    }
+    if (command === "logins") {
+      let provisioned = 0;
+      for (const service of Object.keys(SERVICE_LOGINS) as ServiceName[]) {
+        const serviceUrl = readSecret(process.env, SERVICE_LOGINS[service].envName);
+        if (!serviceUrl) continue;
+        const login = await provisionServiceLogin(client, service, serviceUrl, 20);
+        print({ msg: "service login ready", service, login, domainRole: SERVICE_LOGINS[service].domainRole });
+        provisioned++;
+      }
+      if (provisioned === 0) throw new DbConfigError("No service database URL is set; nothing to provision");
       return 0;
     }
     const migrations = loadMigrations(MIGRATIONS_DIR);

@@ -16,7 +16,15 @@ COPY apps/passenger-mobile/package.json apps/passenger-mobile/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/api-client/package.json packages/api-client/
 COPY packages/db/package.json packages/db/
+COPY packages/service-kit/package.json packages/service-kit/
+COPY services/api-gateway/package.json services/api-gateway/
+COPY services/identity/package.json services/identity/
+COPY services/driver/package.json services/driver/
+COPY services/routing-pricing/package.json services/routing-pricing/
+COPY services/ride/package.json services/ride/
+COPY packages/kafka/package.json packages/kafka/
 COPY tools/infra-smoke/package.json tools/infra-smoke/
+COPY tests/integration/package.json tests/integration/
 
 FROM manifests AS db-deps
 RUN npm ci --workspace @uber-clone/db --include-workspace-root=false --omit=dev --no-audit --no-fund \

@@ -7,6 +7,11 @@
 #   npm run db:check        read-only connection/permission smoke on DATABASE_URL
 #   npm run db:migrate      apply pending migrations to DATABASE_URL (owner-approved)
 #   npm run test:db         migrations + constraint/index tests on a disposable PostGIS
+#   npm run db:logins       create/update per-service DB logins from their URLs (owner-approved)
+#   npm run core:up         Faz 3 services: api-gateway (127.0.0.1:8080), identity, driver,
+#                           routing-pricing, ride (each with its outbox relay to Kafka)
+#   npm run test:services   service typecheck + unit + cross-service integration tests
+#   npm run test:kafka-restart  outbox relay + inbox consumer across a real broker restart
 #
 # Never run `docker compose down -v`: it deletes the Kafka/Redis volumes.
 
@@ -201,6 +206,204 @@ services:
         limits: { cpus: "1", memory: 256m }
     logging: *logging
 
+  # Faz 3 core services (profile "core"). Each has its own image, DB login and
+  # secrets; only the gateway has a host port. Services trust only the
+  # gateway-signed internal token (public key), never identity headers.
+  identity:
+    profiles: ["core"]
+    build:
+      context: .
+      dockerfile: infra/docker/service.Dockerfile
+      target: runtime
+      args: { WORKSPACE: "@uber-clone/identity", SERVICE_DIR: services/identity }
+    image: uber-clone/identity:local
+    init: true
+    secrets: [identity_database_url, internal_token_public_jwk, clerk_webhook_signing_secret]
+    environment:
+      PORT: "8081"
+      DATABASE_URL_FILE: /run/secrets/identity_database_url
+      DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
+      DB_CA_FILE: ${DB_CA_FILE:-}
+      DB_LOCALHOST_ALIAS: host.docker.internal
+      INTERNAL_TOKEN_PUBLIC_JWK_FILE: /run/secrets/internal_token_public_jwk
+      CLERK_WEBHOOK_SIGNING_SECRET_FILE: /run/secrets/clerk_webhook_signing_secret
+      KAFKA_BROKERS: kafka:29092
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks: [services, data, egress]
+    healthcheck: &service-health
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+process.env.PORT+'/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    restart: unless-stopped
+    stop_grace_period: 20s
+    deploy:
+      resources:
+        limits: { cpus: "1", memory: 256m }
+    logging: *logging
+
+  driver:
+    profiles: ["core"]
+    build:
+      context: .
+      dockerfile: infra/docker/service.Dockerfile
+      target: runtime
+      args: { WORKSPACE: "@uber-clone/driver", SERVICE_DIR: services/driver }
+    image: uber-clone/driver:local
+    init: true
+    secrets: [driver_database_url, internal_token_public_jwk]
+    environment:
+      PORT: "8082"
+      DATABASE_URL_FILE: /run/secrets/driver_database_url
+      DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
+      DB_CA_FILE: ${DB_CA_FILE:-}
+      DB_LOCALHOST_ALIAS: host.docker.internal
+      INTERNAL_TOKEN_PUBLIC_JWK_FILE: /run/secrets/internal_token_public_jwk
+      KAFKA_BROKERS: kafka:29092
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks: [services, data, egress]
+    healthcheck: *service-health
+    restart: unless-stopped
+    stop_grace_period: 20s
+    deploy:
+      resources:
+        limits: { cpus: "1", memory: 256m }
+    logging: *logging
+
+  routing-pricing:
+    profiles: ["core"]
+    build:
+      context: .
+      dockerfile: infra/docker/service.Dockerfile
+      target: runtime
+      args: { WORKSPACE: "@uber-clone/routing-pricing", SERVICE_DIR: services/routing-pricing }
+    image: uber-clone/routing-pricing:local
+    init: true
+    secrets: [pricing_database_url, internal_token_public_jwk, google_routes_api_key]
+    environment:
+      PORT: "8083"
+      DATABASE_URL_FILE: /run/secrets/pricing_database_url
+      DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
+      DB_CA_FILE: ${DB_CA_FILE:-}
+      DB_LOCALHOST_ALIAS: host.docker.internal
+      INTERNAL_TOKEN_PUBLIC_JWK_FILE: /run/secrets/internal_token_public_jwk
+      # Server-only Google Routes key (not the mobile Maps key). Unset: quotes answer 503.
+      GOOGLE_ROUTES_API_KEY_FILE: /run/secrets/google_routes_api_key
+      KAFKA_BROKERS: kafka:29092
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks: [services, data, egress]
+    healthcheck: *service-health
+    restart: unless-stopped
+    stop_grace_period: 20s
+    deploy:
+      resources:
+        limits: { cpus: "1", memory: 256m }
+    logging: *logging
+
+  ride:
+    profiles: ["core"]
+    build:
+      context: .
+      dockerfile: infra/docker/service.Dockerfile
+      target: runtime
+      args: { WORKSPACE: "@uber-clone/ride", SERVICE_DIR: services/ride }
+    image: uber-clone/ride:local
+    init: true
+    secrets: [ride_database_url, internal_token_public_jwk]
+    environment:
+      PORT: "8084"
+      DATABASE_URL_FILE: /run/secrets/ride_database_url
+      DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
+      DB_CA_FILE: ${DB_CA_FILE:-}
+      DB_LOCALHOST_ALIAS: host.docker.internal
+      INTERNAL_TOKEN_PUBLIC_JWK_FILE: /run/secrets/internal_token_public_jwk
+      ROUTING_PRICING_URL: http://routing-pricing:8083
+      KAFKA_BROKERS: kafka:29092
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks: [services, data, egress]
+    # Not ready (503) until the rides schema exists (migration 0011 needs PostGIS).
+    healthcheck: *service-health
+    restart: unless-stopped
+    stop_grace_period: 20s
+    deploy:
+      resources:
+        limits: { cpus: "1", memory: 256m }
+    logging: *logging
+
+  api-gateway:
+    profiles: ["core"]
+    build:
+      context: .
+      dockerfile: infra/docker/service.Dockerfile
+      target: runtime
+      args: { WORKSPACE: "@uber-clone/api-gateway", SERVICE_DIR: services/api-gateway }
+    image: uber-clone/api-gateway:local
+    init: true
+    secrets: [internal_token_private_jwk, redis_app_password, clerk_jwt_key, clerk_secret_key]
+    environment:
+      PORT: "8080"
+      IDENTITY_URL: http://identity:8081
+      DRIVER_URL: http://driver:8082
+      RIDE_URL: http://ride:8084
+      ROUTING_PRICING_URL: http://routing-pricing:8083
+      REDIS_HOST: redis
+      REDIS_USERNAME: app
+      REDIS_PASSWORD_FILE: /run/secrets/redis_app_password
+      INTERNAL_TOKEN_PRIVATE_JWK_FILE: /run/secrets/internal_token_private_jwk
+      CLERK_JWT_KEY_FILE: /run/secrets/clerk_jwt_key
+      CLERK_SECRET_KEY_FILE: /run/secrets/clerk_secret_key
+      CLERK_ISSUER: ${CLERK_ISSUER:-}
+      CLERK_AUTHORIZED_PARTIES: ${CLERK_AUTHORIZED_PARTIES:-}
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks: [services, data, egress]
+    depends_on:
+      identity: { condition: service_healthy }
+      driver: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck: *service-health
+    restart: unless-stopped
+    stop_grace_period: 20s
+    deploy:
+      resources:
+        limits: { cpus: "1", memory: 256m }
+    logging: *logging
+
+  # One-shot: `npm run db:logins`. Creates/updates uber_<service>_svc logins
+  # (SCRAM verifier computed locally) as members of their domain role only.
+  db-logins:
+    profiles: ["tools"]
+    build:
+      context: .
+      dockerfile: infra/docker/node-tools.Dockerfile
+      target: migration
+    image: uber-clone/migration:local
+    init: true
+    command: ["logins"]
+    secrets: [database_url, identity_database_url, driver_database_url, ride_database_url, pricing_database_url]
+    environment:
+      DATABASE_URL_FILE: /run/secrets/database_url
+      IDENTITY_DATABASE_URL_FILE: /run/secrets/identity_database_url
+      DRIVER_DATABASE_URL_FILE: /run/secrets/driver_database_url
+      RIDE_DATABASE_URL_FILE: /run/secrets/ride_database_url
+      PRICING_DATABASE_URL_FILE: /run/secrets/pricing_database_url
+      DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
+      DB_CA_FILE: ${DB_CA_FILE:-}
+      DB_LOCALHOST_ALIAS: host.docker.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks: [egress]
+    restart: "no"
+    deploy:
+      resources:
+        limits: { cpus: "1", memory: 256m }
+    logging: *logging
+
   # One-shot: `npm run infra:smoke`. Built in Linux: the native Kafka client
   # (librdkafka) is never installed on the Windows host.
   infra-smoke:
@@ -270,9 +473,86 @@ services:
     restart: "no"
     logging: *logging
 
+  test-redis:
+    profiles: ["test"]
+    image: redis:8.12.2-alpine@sha256:1393c3a0ca1888254b6129002eec13320610ba7ca96932c8681d2ecf0cfd4740
+    # Throwaway password for an isolated, non-persistent test Redis.
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--requirepass", "test"]
+    tmpfs:
+      - /data
+    networks: [test]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=test redis-cli ping | grep -q PONG"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    logging: *logging
+
+  test-kafka:
+    profiles: ["test"]
+    image: apache/kafka:4.3.2@sha256:852a0d49fc4e656b022e7f23785411802c9a088c78a7c5e39f33969de9c227a7
+    hostname: test-kafka
+    environment:
+      CLUSTER_ID: 4L6g3nShT-eMCtK--X86sw
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@test-kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENERS: INTERNAL://:29092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://test-kafka:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    volumes:
+      - /var/lib/kafka/data
+    networks: [test]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:29092 --list >/dev/null"]
+      interval: 5s
+      timeout: 20s
+      retries: 20
+      start_period: 20s
+    deploy:
+      resources:
+        limits: { cpus: "2", memory: 1g }
+    logging: *logging
+
+  services-test:
+    profiles: ["test"]
+    build:
+      context: .
+      dockerfile: infra/docker/service.Dockerfile
+      target: test
+    image: uber-clone/services-test:local
+    init: true
+    environment:
+      TEST_DATABASE_URL: postgresql://test:test@test-postgres:5432/uber_clone_test
+      DB_SSL_MODE: disable
+      DB_PLAINTEXT_HOSTS: test-postgres
+      TEST_REDIS_HOST: test-redis
+      TEST_REDIS_PASSWORD: test
+      TEST_KAFKA_BROKERS: test-kafka:29092
+    networks: [test]
+    depends_on:
+      test-postgres: { condition: service_healthy }
+      test-redis: { condition: service_healthy }
+      test-kafka: { condition: service_healthy }
+    restart: "no"
+    logging: *logging
+
 networks:
   data: {}
   egress: {}
+  services:
+    internal: true
   test:
     internal: true
 
@@ -288,3 +568,23 @@ secrets:
     environment: REDIS_PASSWORD
   redis_admin_password:
     environment: REDIS_ADMIN_PASSWORD
+  identity_database_url:
+    environment: IDENTITY_DATABASE_URL
+  driver_database_url:
+    environment: DRIVER_DATABASE_URL
+  ride_database_url:
+    environment: RIDE_DATABASE_URL
+  pricing_database_url:
+    environment: PRICING_DATABASE_URL
+  google_routes_api_key:
+    environment: GOOGLE_ROUTES_API_KEY
+  internal_token_private_jwk:
+    environment: INTERNAL_TOKEN_PRIVATE_JWK
+  internal_token_public_jwk:
+    environment: INTERNAL_TOKEN_PUBLIC_JWK
+  clerk_jwt_key:
+    environment: CLERK_JWT_KEY
+  clerk_secret_key:
+    environment: CLERK_SECRET_KEY
+  clerk_webhook_signing_secret:
+    environment: CLERK_WEBHOOK_SIGNING_SECRET

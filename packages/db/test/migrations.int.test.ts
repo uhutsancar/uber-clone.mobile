@@ -52,6 +52,7 @@ async function insertRide(rider: string, state = "SEARCHING", extra: Record<stri
     quote_id: randomUUID(),
     state,
     region_id: "ist",
+    category: "STANDARD",
     pickup_lat: 0,
     pickup_lon: 0,
     dropoff_lat: 41.04,
@@ -135,7 +136,7 @@ test("a rider has at most one live ride; finished rides do not count", async () 
   const rider = randomUUID();
   const first = await insertRide(rider);
   await rejectsWithCode(insertRide(rider), "23505");
-  await pool.query("UPDATE rides.rides SET state = 'CANCELED', version = version + 1 WHERE id = $1", [first]);
+  await pool.query("UPDATE rides.rides SET state = 'CANCELLED', version = version + 1 WHERE id = $1", [first]);
   await insertRide(rider);
 });
 

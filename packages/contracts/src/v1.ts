@@ -1,0 +1,167 @@
+import { z } from "zod";
+
+/*
+ * Public API v1 (gateway `/v1/*`) and the Kafka event envelope. Shared by the
+ * owner services, the gateway's OpenAPI document and the mobile client, so it
+ * must stay free of server-only dependencies.
+ */
+
+/** Every non-2xx JSON body (docs/spec/03 §10.1). */
+export const ApiErrorSchema = z.object({
+  code: z.string(),
+  message: z.string(),
+  requestId: z.string().optional(),
+  fieldErrors: z.record(z.string(), z.array(z.string())).optional(),
+});
+
+export const UserStateSchema = z.enum(["ACTIVE", "SUSPENDED", "DELETED"]);
+
+/** GET /v1/me */
+export const MeSchema = z.object({
+  id: z.uuid(),
+  email: z.string().nullable(),
+  displayName: z.string().nullable(),
+  state: UserStateSchema,
+});
+
+export const DriverEligibilitySchema = z.enum(["PENDING", "ELIGIBLE", "SUSPENDED", "REJECTED"]);
+
+/** GET /v1/driver/me and the result of POST /v1/driver/online|offline. */
+export const DriverProfileSchema = z.object({
+  driverId: z.uuid(),
+  eligibility: DriverEligibilitySchema,
+  online: z.boolean(),
+  version: z.number().int().nonnegative(),
+  vehicle: z.object({ category: z.string(), seats: z.number().int() }).nullable(),
+});
+
+/**
+ * Body of POST /v1/driver/online|offline. Strict: any other field (for example
+ * `eligibility`) is rejected, so a driver cannot assign server-owned state.
+ */
+export const DriverAvailabilityCommandSchema = z.strictObject({
+  expectedVersion: z.number().int().nonnegative().optional(),
+});
+
+/** Integer minor units (cents for USD); never a binary float amount (docs/spec/03 §7.2). */
+export const AmountMinorSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+export const CurrencySchema = z.string().regex(/^[A-Z]{3}$/);
+
+export const RideCategorySchema = z.enum(["STANDARD"]);
+
+const PlaceSchema = z.strictObject({
+  lat: z.number().min(-90).max(90),
+  lon: z.number().min(-180).max(180),
+  address: z.string().trim().min(1).max(500).optional(),
+});
+
+/** Body of POST /v1/quotes. The price, currency and route are always computed by the server. */
+export const QuoteRequestSchema = z.strictObject({
+  pickup: PlaceSchema,
+  dropoff: PlaceSchema,
+  category: RideCategorySchema.default("STANDARD"),
+});
+
+export const FareLineSchema = z.object({
+  code: z.enum(["BASE", "DISTANCE", "TIME", "MINIMUM_FARE_ADJUSTMENT"]),
+  amountMinor: AmountMinorSchema,
+});
+
+/** POST /v1/quotes: immutable, expires; booking needs its quoteId. The polyline is for display only. */
+export const QuoteSchema = z.object({
+  quoteId: z.uuid(),
+  category: RideCategorySchema,
+  regionId: z.string(),
+  amountMinor: AmountMinorSchema,
+  currency: CurrencySchema,
+  breakdown: z.array(FareLineSchema),
+  distanceM: z.number().int().nonnegative(),
+  durationSec: z.number().int().nonnegative(),
+  pricingVersion: z.string(),
+  surgeVersion: z.string().nullable(),
+  expiresAt: z.iso.datetime(),
+  route: z.object({ source: z.literal("google_routes"), polyline: z.string().nullable() }),
+});
+
+export const RideStateSchema = z.enum([
+  "AWAITING_PAYMENT",
+  "SEARCHING",
+  "OFFERED",
+  "DRIVER_ASSIGNED",
+  "DRIVER_ARRIVING",
+  "DRIVER_ARRIVED",
+  "IN_PROGRESS",
+  "COMPLETED",
+  "CANCELLED",
+  "NO_DRIVER_FOUND",
+]);
+
+const RidePlaceSchema = z.object({ lat: z.number(), lon: z.number(), address: z.string().nullable() });
+
+/** A ride as its rider sees it (GET /v1/rides/:rideId, history items, command results). */
+export const RideDetailsSchema = z.object({
+  rideId: z.uuid(),
+  state: RideStateSchema,
+  version: z.number().int().nonnegative(),
+  quoteId: z.uuid(),
+  category: z.string(),
+  regionId: z.string(),
+  pickup: RidePlaceSchema,
+  dropoff: RidePlaceSchema,
+  amountMinor: AmountMinorSchema,
+  currency: CurrencySchema,
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+  completedAt: z.iso.datetime().nullable(),
+});
+
+/** Body of POST /v1/rides (with an Idempotency-Key header). Everything else comes from the quote. */
+export const CreateRideSchema = z.strictObject({ quoteId: z.uuid() });
+
+/** Body of POST /v1/rides/:rideId/cancel (with an Idempotency-Key header). */
+export const CancelRideSchema = z.strictObject({
+  expectedVersion: z.number().int().nonnegative().optional(),
+  reason: z.string().trim().min(1).max(200).optional(),
+});
+
+/** Query of GET /v1/me/rides: keyset pagination with an opaque cursor. */
+export const RideHistoryQuerySchema = z.strictObject({
+  limit: z.coerce.number().int().min(1).max(50).default(10),
+  cursor: z.string().min(1).max(200).optional(),
+});
+
+export const RideHistoryPageSchema = z.object({
+  items: z.array(RideDetailsSchema),
+  nextCursor: z.string().nullable(),
+});
+
+/** Outbox/Kafka event envelope (docs/spec/03 §9.2). */
+export const EventEnvelopeSchema = z.object({
+  eventId: z.uuid(),
+  eventType: z.string().min(1),
+  schemaVersion: z.number().int().positive(),
+  aggregateType: z.string().min(1),
+  aggregateId: z.uuid(),
+  aggregateVersion: z.number().int().nonnegative(),
+  occurredAt: z.iso.datetime(),
+  producer: z.string().min(1),
+  correlationId: z.string().min(1),
+  causationId: z.string().nullable(),
+  regionId: z.string().nullable(),
+  payload: z.record(z.string(), z.unknown()),
+});
+
+export type ApiErrorBody = z.infer<typeof ApiErrorSchema>;
+export type UserState = z.infer<typeof UserStateSchema>;
+export type Me = z.infer<typeof MeSchema>;
+export type DriverEligibility = z.infer<typeof DriverEligibilitySchema>;
+export type DriverProfile = z.infer<typeof DriverProfileSchema>;
+export type DriverAvailabilityCommand = z.infer<typeof DriverAvailabilityCommandSchema>;
+export type EventEnvelope = z.infer<typeof EventEnvelopeSchema>;
+export type RideCategory = z.infer<typeof RideCategorySchema>;
+export type QuoteRequest = z.infer<typeof QuoteRequestSchema>;
+export type FareLine = z.infer<typeof FareLineSchema>;
+export type Quote = z.infer<typeof QuoteSchema>;
+export type RideState = z.infer<typeof RideStateSchema>;
+export type RideDetails = z.infer<typeof RideDetailsSchema>;
+export type RideHistoryPage = z.infer<typeof RideHistoryPageSchema>;

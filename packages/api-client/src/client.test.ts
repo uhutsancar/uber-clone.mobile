@@ -75,3 +75,26 @@ test("a caller abort is reported as a network failure, not a timeout", async () 
   controller.abort();
   await assert.rejects(pending, /Network request failed/);
 });
+
+test("getMe calls the gateway with the session token and parses the v1 contract", async () => {
+  let call: { url: string; auth: string | null } | null = null;
+  const me = { id: "0190f5d2-7b9a-7cc1-9f43-5e2d4a6b8c01", email: null, displayName: "Ada", state: "ACTIVE" };
+  const api = createApiClient({
+    gatewayUrl: "http://127.0.0.1:8080/",
+    fetchImpl: async (input, init) => {
+      call = { url: String(input), auth: new Headers(init?.headers).get("Authorization") };
+      return jsonResponse(me);
+    },
+  });
+  assert.deepEqual(await api.getMe("tok_1"), me);
+  assert.deepEqual(call, { url: "http://127.0.0.1:8080/v1/me", auth: "Bearer tok_1" });
+});
+
+test("getMe without a configured gateway fails before any request", async () => {
+  const api = createApiClient({
+    fetchImpl: async () => {
+      throw new Error("must not be called");
+    },
+  });
+  await assert.rejects(api.getMe("tok_1"), (error: unknown) => error instanceof ApiError && error.status === null);
+});

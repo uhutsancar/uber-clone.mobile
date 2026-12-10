@@ -1,0 +1,27 @@
+{
+  "name": "@uber-clone/api-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Public /v1 edge: Clerk JWT verification, Redis rate limits, request context, routing to owner services. No business logic.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test \"test/*.test.ts\""
+  },
+  "dependencies": {
+    "@clerk/backend": "^3.37.0",
+    "@uber-clone/contracts": "*",
+    "@uber-clone/service-kit": "*",
+    "fastify": "^5.12.8",
+    "ioredis": "^6.1.1",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "~24.2.1",
+    "typescript": "~6.0.3"
+  }
+}

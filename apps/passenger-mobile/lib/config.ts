@@ -21,8 +21,9 @@ export const config = {
   googleApiKey: process.env.EXPO_PUBLIC_GOOGLE_API_KEY ?? "",
   geoapifyApiKey: process.env.EXPO_PUBLIC_GEOAPIFY_API_KEY ?? "",
   /**
-   * Origin of the backend. Empty keeps same-origin requests, which reach the
-   * legacy Expo API routes through the dev server.
+   * Origin of the API gateway (`/v1/*`), reachable from the device (LAN, TLS
+   * tunnel or `adb reverse`). Empty disables the v1 calls; the legacy Expo API
+   * routes always use the dev server origin.
    */
   apiBaseUrl: process.env.EXPO_PUBLIC_API_BASE_URL ?? "",
 } as const;

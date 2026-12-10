@@ -16,3 +16,7 @@ export {
   migrationStatus,
 } from "./migrator.ts";
 export type { Migration, MigrationState, MigrationStatusRow } from "./migrator.ts";
+export { OUTBOX_SCHEMAS, appendOutboxEvent } from "./outbox.ts";
+export type { NewOutboxEvent } from "./outbox.ts";
+export { SERVICE_LOGINS, provisionServiceLogin, scramVerifier } from "./logins.ts";
+export type { ServiceName } from "./logins.ts";

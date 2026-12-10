@@ -7,9 +7,10 @@ CREATE TABLE rides.rides (
   quote_id           uuid NOT NULL UNIQUE,
   state              text NOT NULL CHECK (state IN ('AWAITING_PAYMENT','SEARCHING','OFFERED','DRIVER_ASSIGNED',
                                                     'DRIVER_ARRIVING','DRIVER_ARRIVED','IN_PROGRESS',
-                                                    'COMPLETED','CANCELED','FAILED')),
+                                                    'COMPLETED','CANCELLED','NO_DRIVER_FOUND')),
   version            bigint NOT NULL DEFAULT 0 CHECK (version >= 0),
   region_id          text NOT NULL,
+  category           text NOT NULL CHECK (category ~ '^[A-Z][A-Z0-9_]{1,31}$'),
   -- Exact client coordinates with strict ranges (0 is valid; NaN/Infinity fail).
   -- Geography is derived: PostGIS would silently wrap out-of-range input.
   pickup_lat         double precision NOT NULL CHECK (pickup_lat BETWEEN -90 AND 90),
@@ -43,7 +44,7 @@ CREATE TABLE rides.ride_offers (
   ride_id      uuid NOT NULL REFERENCES rides.rides (id),
   attempt_no   integer NOT NULL CHECK (attempt_no >= 1),
   driver_id    uuid NOT NULL,
-  state        text NOT NULL DEFAULT 'PENDING' CHECK (state IN ('PENDING','ACCEPTED','DECLINED','EXPIRED','CANCELED')),
+  state        text NOT NULL DEFAULT 'PENDING' CHECK (state IN ('PENDING','ACCEPTED','DECLINED','EXPIRED','CANCELLED')),
   expires_at   timestamptz NOT NULL,
   created_at   timestamptz NOT NULL DEFAULT now(),
   responded_at timestamptz,

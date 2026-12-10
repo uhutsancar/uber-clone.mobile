@@ -1,0 +1,28 @@
+{
+  "name": "@uber-clone/integration-tests",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cross-service tests on disposable PostgreSQL, Redis and Kafka (compose profile test): every service over real HTTP and a real broker.",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test --test-concurrency=1 \"test/*.test.ts\""
+  },
+  "dependencies": {
+    "@uber-clone/api-gateway": "*",
+    "@uber-clone/contracts": "*",
+    "@uber-clone/db": "*",
+    "@uber-clone/driver": "*",
+    "@uber-clone/identity": "*",
+    "@uber-clone/kafka": "*",
+    "@uber-clone/ride": "*",
+    "@uber-clone/routing-pricing": "*",
+    "@uber-clone/service-kit": "*",
+    "ioredis": "^6.1.1"
+  },
+  "devDependencies": {
+    "@types/node": "~24.2.1",
+    "@types/pg": "^8.23.1",
+    "typescript": "~6.0.3"
+  }
+}
