@@ -1,0 +1,23 @@
+# Kafka topic contract (docs/spec/03-backend-core.md §9.1). Applied by kafka-init.
+# Partition counts are a starting hypothesis; change them only with a migration plan,
+# because a new partition count changes the key -> partition mapping.
+# Optional topics in the spec (location.latest.v1, dispatch.jobs.v1,
+# notifications.commands.v1) are created by the phase that needs them.
+#
+# name                          partitions  retention.ms   cleanup.policy
+identity.user.events.v1         3           604800000      delete
+fleet.driver.events.v1          6           604800000      delete
+location.gps.v1                 12          259200000      delete
+rides.lifecycle.v1              6           2592000000     delete
+payments.lifecycle.v1           6           2592000000     delete
+pricing.quotes.v1               3           604800000      delete
+marketplace.zone.windows.v1     6           604800000      delete
+identity.user.events.v1.dlq     3           1209600000     delete
+fleet.driver.events.v1.dlq      3           1209600000     delete
+location.gps.v1.dlq             3           1209600000     delete
+rides.lifecycle.v1.dlq          3           1209600000     delete
+payments.lifecycle.v1.dlq       3           1209600000     delete
+pricing.quotes.v1.dlq           3           1209600000     delete
+marketplace.zone.windows.v1.dlq 3           1209600000     delete
+# Infrastructure smoke checks only (npm run infra:smoke). Never carries domain events.
+ops.smoke.v1                    1           86400000       delete

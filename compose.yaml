@@ -1,0 +1,290 @@
+# Local platform infrastructure (Faz 2). The normal profile has NO PostgreSQL
+# container: migrations run against the owner's external PostgreSQL (DATABASE_URL
+# in the ignored root .env). Business services are added by later phases.
+#
+#   npm run infra:up        Kafka (KRaft) + topics, Redis, Kafka UI, Redis Insight
+#   npm run infra:smoke     real produce/consume + Redis PING/GEO/TTL/ACL checks
+#   npm run db:check        read-only connection/permission smoke on DATABASE_URL
+#   npm run db:migrate      apply pending migrations to DATABASE_URL (owner-approved)
+#   npm run test:db         migrations + constraint/index tests on a disposable PostGIS
+#
+# Never run `docker compose down -v`: it deletes the Kafka/Redis volumes.
+
+name: uber-clone
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  kafka:
+    image: apache/kafka:4.3.2@sha256:852a0d49fc4e656b022e7f23785411802c9a088c78a7c5e39f33969de9c227a7
+    hostname: kafka
+    environment:
+      CLUSTER_ID: 5pwSTGHjiLXak-OBugrvpQ
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      # INTERNAL for containers (kafka:29092), HOST for tools on this machine (localhost:9092).
+      KAFKA_LISTENERS: INTERNAL://:29092,HOST://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      # Topics come only from kafka-init (infra/kafka/topics.txt).
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      # Single dev broker: RF=1 is not HA. Production (Faz 7): RF=3, min ISR=2.
+      KAFKA_DEFAULT_REPLICATION_FACTOR: 1
+      KAFKA_MIN_INSYNC_REPLICAS: 1
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: 1
+      KAFKA_UNCLEAN_LEADER_ELECTION_ENABLE: "false"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_RETENTION_HOURS: 168
+      KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
+    ports:
+      - "127.0.0.1:9092:9092"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    networks: [data]
+    healthcheck:
+      # Real metadata request against the broker.
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:29092 --list >/dev/null"]
+      interval: 20s
+      timeout: 30s
+      retries: 10
+      start_period: 40s
+    restart: unless-stopped
+    stop_grace_period: 60s
+    deploy:
+      resources:
+        limits: { cpus: "2", memory: 1g }
+    logging: *logging
+
+  kafka-init:
+    image: apache/kafka:4.3.2@sha256:852a0d49fc4e656b022e7f23785411802c9a088c78a7c5e39f33969de9c227a7
+    entrypoint: ["/bin/bash", "/init/init-topics.sh"]
+    environment:
+      KAFKA_BOOTSTRAP: kafka:29092
+      TOPIC_REPLICATION_FACTOR: 1
+      TOPIC_MIN_INSYNC_REPLICAS: 1
+      KAFKA_HEAP_OPTS: -Xmx256m
+    volumes:
+      - ./infra/kafka:/init:ro
+    networks: [data]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: "no"
+    deploy:
+      resources:
+        limits: { cpus: "1", memory: 512m }
+    logging: *logging
+
+  kafka-ui:
+    image: ghcr.io/kafbat/kafka-ui:v1.5.1@sha256:c0585fdfed6a9b8adedc3b0965113d4a84f292d61e58a2c7dcc603394defb7d1
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+      # Read-only: no topic deletion or offset reset from the UI.
+      KAFKA_CLUSTERS_0_READONLY: "true"
+      DYNAMIC_CONFIG_ENABLED: "false"
+      AUTH_TYPE: LOGIN_FORM
+      SPRING_SECURITY_USER_NAME: ${KAFKA_UI_ADMIN_USER:?set KAFKA_UI_ADMIN_USER in .env}
+      SPRING_SECURITY_USER_PASSWORD: ${KAFKA_UI_ADMIN_PASSWORD:?set KAFKA_UI_ADMIN_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:8085:8080"
+    networks: [data]
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health | grep -q UP"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+    restart: unless-stopped
+    stop_grace_period: 20s
+    deploy:
+      resources:
+        limits: { cpus: "1", memory: 768m }
+    logging: *logging
+
+  redis:
+    image: redis:8.12.2-alpine@sha256:1393c3a0ca1888254b6129002eec13320610ba7ca96932c8681d2ecf0cfd4740
+    hostname: redis
+    entrypoint: ["/bin/sh", "/config/entrypoint.sh"]
+    secrets: [redis_app_password, redis_admin_password]
+    volumes:
+      - redis-data:/data
+      - ./infra/redis:/config:ro
+    tmpfs:
+      - /run/redis:mode=0700
+    # No host port: only containers on the data network reach Redis.
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /run/secrets/redis_app_password)\" redis-cli --no-auth-warning --user app ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    restart: unless-stopped
+    # SIGTERM lets Redis flush the AOF before exit.
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits: { cpus: "1", memory: 384m }
+    logging: *logging
+
+  redis-insight:
+    image: redis/redisinsight:3.10.2@sha256:2c4684628233e6f3aee1d8279b54cd19f420afb64b8ce6d9cc477919c234373d
+    environment:
+      # Pre-registers the compose Redis; stored credentials are encrypted at rest.
+      RI_REDIS_HOST: redis
+      RI_REDIS_PORT: "6379"
+      RI_REDIS_ALIAS: uber-clone-local
+      RI_REDIS_USERNAME: admin
+      RI_REDIS_PASSWORD: ${REDIS_ADMIN_PASSWORD:?set REDIS_ADMIN_PASSWORD in .env}
+      RI_ENCRYPTION_KEY: ${REDISINSIGHT_ENCRYPTION_KEY:?set REDISINSIGHT_ENCRYPTION_KEY in .env}
+    ports:
+      - "127.0.0.1:5540:5540"
+    volumes:
+      - redisinsight-data:/data
+    networks: [data]
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      # 127.0.0.1, not localhost: the app listens on IPv4 only and localhost resolves to ::1.
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5540/api/health | grep -q up"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+    stop_grace_period: 20s
+    deploy:
+      resources:
+        limits: { cpus: "1", memory: 512m }
+    logging: *logging
+
+  # One-shot: `npm run db:check | db:status | db:migrate`. Never runs on `up`.
+  migration:
+    profiles: ["tools"]
+    build:
+      context: .
+      dockerfile: infra/docker/node-tools.Dockerfile
+      target: migration
+    image: uber-clone/migration:local
+    init: true
+    secrets: [database_url]
+    environment:
+      DATABASE_URL_FILE: /run/secrets/database_url
+      DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
+      DB_CA_FILE: ${DB_CA_FILE:-}
+      # `localhost` inside a container is the container itself; a DB on this host
+      # is reached through Docker's host gateway.
+      DB_LOCALHOST_ALIAS: host.docker.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks: [egress]
+    restart: "no"
+    deploy:
+      resources:
+        limits: { cpus: "1", memory: 256m }
+    logging: *logging
+
+  # One-shot: `npm run infra:smoke`. Built in Linux: the native Kafka client
+  # (librdkafka) is never installed on the Windows host.
+  infra-smoke:
+    profiles: ["tools"]
+    build:
+      context: .
+      dockerfile: infra/docker/node-tools.Dockerfile
+      target: infra-smoke
+    image: uber-clone/infra-smoke:local
+    init: true
+    secrets: [redis_app_password]
+    environment:
+      KAFKA_BROKERS: kafka:29092
+      REDIS_HOST: redis
+      REDIS_USERNAME: app
+      REDIS_PASSWORD_FILE: /run/secrets/redis_app_password
+    networks: [data]
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    restart: "no"
+    deploy:
+      resources:
+        limits: { cpus: "1", memory: 256m }
+    logging: *logging
+
+  # Disposable PostGIS for tests only (tmpfs, internal network, no host port).
+  test-postgres:
+    profiles: ["test"]
+    image: postgis/postgis:18-3.7@sha256:d15ce49573815bae77db4299ef43571efe5cb334eb9002a761492b6ce3f21269
+    environment:
+      POSTGRES_DB: uber_clone_test
+      POSTGRES_USER: test
+      # Throwaway credential for an isolated, non-persistent test database.
+      POSTGRES_PASSWORD: test
+    tmpfs:
+      - /var/lib/postgresql
+    networks: [test]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U test -d uber_clone_test"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    deploy:
+      resources:
+        limits: { cpus: "2", memory: 1g }
+    logging: *logging
+
+  db-test:
+    profiles: ["test"]
+    build:
+      context: .
+      dockerfile: infra/docker/node-tools.Dockerfile
+      target: db-test
+    image: uber-clone/db-test:local
+    init: true
+    environment:
+      TEST_DATABASE_URL: postgresql://test:test@test-postgres:5432/uber_clone_test
+      DB_SSL_MODE: disable
+      DB_PLAINTEXT_HOSTS: test-postgres
+    networks: [test]
+    depends_on:
+      test-postgres:
+        condition: service_healthy
+    restart: "no"
+    logging: *logging
+
+networks:
+  data: {}
+  egress: {}
+  test:
+    internal: true
+
+volumes:
+  kafka-data: {}
+  redis-data: {}
+  redisinsight-data: {}
+
+secrets:
+  database_url:
+    environment: DATABASE_URL
+  redis_app_password:
+    environment: REDIS_PASSWORD
+  redis_admin_password:
+    environment: REDIS_ADMIN_PASSWORD

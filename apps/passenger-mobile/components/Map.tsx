@@ -83,67 +83,73 @@ const Map = () => {
       </View>
     );
 
-  if (error)
-    return (
-      <View className="flex-1 items-center justify-center px-5">
-        <Text className="text-center">Map could not be loaded: {error.message}</Text>
-      </View>
-    );
-
   return (
-    <MapView
-      provider={PROVIDER_DEFAULT}
-      className="w-full h-full rounded-2xl"
-      tintColor="black"
-      mapType={Platform.OS === "android" ? "standard" : "mutedStandard"}
-      showsPointsOfInterests={false}
-      initialRegion={region}
-      showsUserLocation={true}
-      userInterfaceStyle="light"
-    >
-      {markers.map((marker, index) => (
-        <Marker
-          key={marker.id}
-          coordinate={{
-            latitude: marker.latitude,
-            longitude: marker.longitude,
-          }}
-          title={marker.title}
-          image={
-            selectedDriver === +marker.id ? icons.selectedMarker : icons.marker
-          }
-        />
-      ))}
+    <View className="w-full h-full">
+      {/* The map works without the driver list; say so instead of hiding the map. */}
+      {error ? (
+        <View
+          className="absolute top-3 left-3 right-16 z-10 rounded-full bg-white px-4 py-2"
+          accessibilityRole="alert"
+        >
+          <Text className="text-center text-sm font-JakartaMedium">
+            Drivers are temporarily unavailable
+          </Text>
+        </View>
+      ) : null}
+      <MapView
+        provider={PROVIDER_DEFAULT}
+        className="w-full h-full rounded-2xl"
+        tintColor="black"
+        mapType={Platform.OS === "android" ? "standard" : "mutedStandard"}
+        showsPointsOfInterests={false}
+        initialRegion={region}
+        showsUserLocation={true}
+        userInterfaceStyle="light"
+      >
+        {markers.map((marker, index) => (
+          <Marker
+            key={marker.id}
+            coordinate={{
+              latitude: marker.latitude,
+              longitude: marker.longitude,
+            }}
+            title={marker.title}
+            image={
+              selectedDriver === +marker.id ? icons.selectedMarker : icons.marker
+            }
+          />
+        ))}
 
-      {destinationLatitude != null &&
-        destinationLongitude != null &&
-        directionsAPI && (
-          <>
-            <Marker
-              key="destination"
-              coordinate={{
-                latitude: destinationLatitude,
-                longitude: destinationLongitude,
-              }}
-              title="Destination"
-              image={icons.pin}
-            />
-            <MapViewDirections
-              origin={{
-                latitude: userLatitude,
-                longitude: userLongitude,
-              }}
-              destination={{
-                latitude: destinationLatitude,
-                longitude: destinationLongitude,
-              }}
-              apikey={directionsAPI}
-              strokeColor="#0286FF"
-              strokeWidth={3}
-            />
-          </>
-        )}
-    </MapView>
+        {destinationLatitude != null &&
+          destinationLongitude != null &&
+          directionsAPI && (
+            <>
+              <Marker
+                key="destination"
+                coordinate={{
+                  latitude: destinationLatitude,
+                  longitude: destinationLongitude,
+                }}
+                title="Destination"
+                image={icons.pin}
+              />
+              <MapViewDirections
+                origin={{
+                  latitude: userLatitude,
+                  longitude: userLongitude,
+                }}
+                destination={{
+                  latitude: destinationLatitude,
+                  longitude: destinationLongitude,
+                }}
+                apikey={directionsAPI}
+                strokeColor="#0286FF"
+                strokeWidth={3}
+              />
+            </>
+          )}
+      </MapView>
+    </View>
   );
 };
 

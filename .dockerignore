@@ -1,0 +1,16 @@
+# Allow-list: the build context only gets what the Node tooling images need.
+# Secrets (.env), the mobile app source and node_modules never enter an image.
+*
+!package.json
+!package-lock.json
+!apps/passenger-mobile/package.json
+!packages/contracts/package.json
+!packages/api-client/package.json
+!packages/db/package.json
+!packages/db/tsconfig.json
+!packages/db/src/
+!packages/db/test/
+!packages/db/migrations/
+!tools/infra-smoke/package.json
+!tools/infra-smoke/src/
+!infra/kafka/topics.txt

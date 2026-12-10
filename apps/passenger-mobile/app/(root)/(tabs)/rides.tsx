@@ -9,7 +9,11 @@ import { useUserRides } from "@/lib/api";
 const Rides = () => {
   const { user } = useUser();
 
-  const { data: recentRides, isLoading: loading } = useUserRides(user?.id);
+  const {
+    data: recentRides,
+    isLoading: loading,
+    isError: ridesUnavailable,
+  } = useUserRides(user?.id);
 
   return (
     <SafeAreaView
@@ -38,7 +42,11 @@ const Rides = () => {
                   alt="No recent rides found"
                   resizeMode="contain"
                 />
-                <Text className="text-sm">No recent rides found</Text>
+                <Text className="text-sm">
+                  {ridesUnavailable
+                    ? "Ride history is temporarily unavailable"
+                    : "No recent rides found"}
+                </Text>
               </>
             ) : (
               <ActivityIndicator size="small" color="#000" />

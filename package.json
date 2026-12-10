@@ -3,7 +3,8 @@
   "private": true,
   "workspaces": [
     "apps/*",
-    "packages/*"
+    "packages/*",
+    "tools/*"
   ],
   "engines": {
     "node": ">=20.19.4",
@@ -17,6 +18,17 @@
     "mobile:typecheck": "npm run typecheck --workspace @uber-clone/passenger-mobile",
     "mobile:doctor": "npm run doctor --workspace @uber-clone/passenger-mobile",
     "mobile:export": "npm run export --workspace @uber-clone/passenger-mobile",
-    "test:packages": "npm test --workspace @uber-clone/contracts --workspace @uber-clone/api-client"
+    "test:packages": "npm test --workspace @uber-clone/contracts --workspace @uber-clone/api-client",
+    "infra:config": "docker compose config --quiet",
+    "infra:up": "docker compose up -d --wait kafka redis kafka-ui redis-insight",
+    "infra:ps": "docker compose ps -a",
+    "infra:down": "docker compose down",
+    "infra:smoke": "docker compose run --rm --build infra-smoke run",
+    "infra:smoke:verify": "docker compose run --rm infra-smoke verify-persistence",
+    "db:check": "docker compose run --rm --build migration check",
+    "db:status": "docker compose run --rm migration status",
+    "db:migrate": "docker compose run --rm migration migrate",
+    "test:db": "docker compose --profile test run --rm --build db-test && docker compose --profile test rm -sf test-postgres",
+    "dev:passenger": "npm run infra:up && npm run mobile:start"
   }
 }

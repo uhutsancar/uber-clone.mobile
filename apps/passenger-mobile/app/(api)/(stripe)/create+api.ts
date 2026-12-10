@@ -1,34 +1,6 @@
-import { Stripe } from "stripe";
+import { legacyEndpointUnavailable } from "@/lib/legacy-api";
 
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
-
-export async function POST(request: Request) {
-  const body = await request.json();
-  const { name, email, amount } = body;
-
-  if (!name || !email || !amount) {
-    return new Response(JSON.stringify({ error: "Missing required fields" }), {
-      status: 400,
-    });
-  }
-
-  let customer;
-  const doesCustomerExist = await stripe.customers.list({ email });
-  customer =
-    doesCustomerExist.data[0] ??
-    (await stripe.customers.create({ name, email }));
-
-  const paymentIntent = await stripe.paymentIntents.create({
-    amount: parseInt(amount) * 100,
-    currency: "usd",
-    customer: customer.id,
-    automatic_payment_methods: { enabled: true },
-  });
-
-  return new Response(
-    JSON.stringify({
-      paymentIntent,
-      customer: customer.id,
-    })
-  );
-}
+// A ride can no longer be recorded after a payment (ride/create is unavailable),
+// so no payment is started either: charging without a ride record is the
+// double-charge/lost-booking risk. The payment service replaces this (Faz 4).
+export const POST = () => legacyEndpointUnavailable("Payment");

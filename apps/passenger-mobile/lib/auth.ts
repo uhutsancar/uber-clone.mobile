@@ -1,7 +1,6 @@
 import * as Linking from "expo-linking";
 import * as SecureStore from "expo-secure-store";
 
-import { fetchAPI } from "@/lib/fetch";
 
 export const tokenCache = {
   async getToken(key: string) {
@@ -33,24 +32,13 @@ export const tokenCache = {
 
 export const googleOAuth = async (startOAuthFlow: any) => {
   try {
-    const { createdSessionId, setActive, signUp } = await startOAuthFlow({
+    const { createdSessionId, setActive } = await startOAuthFlow({
       redirectUrl: Linking.createURL("/(root)/(tabs)/home"),
     });
 
     if (createdSessionId && setActive) {
+      // New users are projected from Clerk's signed webhook (Faz 3 identity).
       await setActive({ session: createdSessionId });
-
-      if (signUp?.createdUserId) {
-        await fetchAPI("/(api)/user", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name: `${signUp.firstName ?? ""} ${signUp.lastName ?? ""}`.trim(),
-            email: signUp.emailAddress,
-            clerkId: signUp.createdUserId,
-          }),
-        });
-      }
 
       return {
         success: true,

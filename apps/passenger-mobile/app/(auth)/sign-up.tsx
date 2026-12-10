@@ -18,7 +18,6 @@ import CustomButton from "@/components/CustomButton";
 import InputField from "@/components/InputField";
 import OAuth from "@/components/OAuth";
 import { icons, images } from "@/constants";
-import { fetchAPI } from "@/lib/fetch";
 
 const getErrorMessage = (error: any) =>
   error?.errors?.[0]?.longMessage ||
@@ -97,15 +96,8 @@ const SignUp = () => {
         return;
       }
 
-      await fetchAPI("/(api)/user", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: form.name.trim(),
-          email: form.email.trim(),
-          clerkId: completeSignUp.createdUserId,
-        }),
-      });
+      // Clerk is the identity source; the identity service projects the user from
+      // Clerk's signed webhook (Faz 3). The old unauthenticated upsert is gone.
       await setActive({ session: completeSignUp.createdSessionId });
       setVerification((current) => ({
         ...current,
