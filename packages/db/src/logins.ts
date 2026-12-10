@@ -16,6 +16,7 @@ export const SERVICE_LOGINS = {
   driver: { envName: "DRIVER_DATABASE_URL", domainRole: "uber_fleet_rw" },
   ride: { envName: "RIDE_DATABASE_URL", domainRole: "uber_rides_rw" },
   pricing: { envName: "PRICING_DATABASE_URL", domainRole: "uber_pricing_rw" },
+  payment: { envName: "PAYMENT_DATABASE_URL", domainRole: "uber_payments_rw" },
 } as const;
 
 export type ServiceName = keyof typeof SERVICE_LOGINS;

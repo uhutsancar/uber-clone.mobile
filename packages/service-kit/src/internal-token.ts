@@ -24,7 +24,7 @@ const ALG = "EdDSA";
 const TYPE = "internal+jwt";
 const TTL_SECONDS = 30;
 
-export type ServiceAudience = "identity" | "driver" | "ride" | "routing-pricing";
+export type ServiceAudience = "identity" | "driver" | "ride" | "routing-pricing" | "payment";
 export type InternalScope = "user" | "users:resolve" | "quotes:read";
 
 export interface InternalClaims {

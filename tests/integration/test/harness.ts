@@ -19,6 +19,7 @@ const LOGIN_NAMES: Record<ServiceName, string> = {
   driver: "uber_driver_svc",
   ride: "uber_rides_svc",
   pricing: "uber_pricing_svc",
+  payment: "uber_payments_svc",
 };
 
 function poolAs(database: string, credentials?: { user: string; password: string }, poolMax = 5) {

@@ -145,7 +145,12 @@ export function buildGateway(deps: GatewayDeps) {
   const openapi = buildOpenApi(ROUTES);
   app.get("/v1/openapi.json", async () => openapi);
   for (const route of ROUTES) {
-    app.route({ method: route.method, url: route.path, handler: (request, reply) => handle(route, request, reply) });
+    app.route({
+      method: route.method,
+      url: route.path,
+      ...(route.bodyLimit ? { bodyLimit: route.bodyLimit } : {}),
+      handler: (request, reply) => handle(route, request, reply),
+    });
   }
   return app;
 }

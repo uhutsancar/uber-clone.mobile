@@ -1,8 +1,8 @@
 /**
  * The legacy Expo API routes lost their database at the Faz 2 cutover (Neon was
  * removed). They answer 503 instead of falling back to any other store, until
- * the gateway services replace them (rides/history: Faz 3, payments: Faz 4,
- * drivers nearby: Faz 5).
+ * the gateway services replace them (ride history: Faz 3 API, drivers nearby:
+ * Faz 5). Booking and payment already go through the gateway (`@/lib/api`).
  */
 export const legacyEndpointUnavailable = (feature: string) =>
   Response.json(

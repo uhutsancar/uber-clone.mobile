@@ -180,33 +180,79 @@ test("a driver and a rider hold at most one active assignment", async () => {
   await rejectsWithCode(assign(randomUUID()), "23505");
 });
 
-test("payment invariants and the append-only ledger", async () => {
-  const insertPayment = (intent: string | null, captured = 0) =>
+test("payment invariants: one payment per ride, unique intent and operation keys, states, refunds <= captures", async () => {
+  const insertPayment = (intent: string | null, captured = 0, state = "AUTHORIZED", refunded = 0) =>
     pool.query(
-      `INSERT INTO payments.payments (ride_id, user_id, amount_minor, currency, state, provider_intent_id, authorized_minor, captured_minor)
-       VALUES ($1, $2, 1235, 'USD', 'AUTHORIZED', $3, 1235, $4) RETURNING id`,
-      [randomUUID(), randomUUID(), intent, captured],
+      `INSERT INTO payments.payments (ride_id, user_id, quote_id, amount_minor, currency, state, provider_intent_id,
+                                      authorized_minor, captured_minor, refunded_minor)
+       VALUES ($1, $2, $3, 1235, 'USD', $4, $5, 1235, $6, $7) RETURNING id`,
+      [randomUUID(), randomUUID(), randomUUID(), state, intent, captured, refunded],
     );
   const payment = (await insertPayment("pi_test_1")).rows[0].id;
   await rejectsWithCode(insertPayment("pi_test_1"), "23505");
   await insertPayment(null);
   await insertPayment(null);
   await rejectsWithCode(insertPayment("pi_test_2", 2000), "23514");
+  await rejectsWithCode(insertPayment("pi_test_3", 1000, "CAPTURED", 1001), "23514");
+  await rejectsWithCode(insertPayment("pi_test_4", 0, "CANCELED"), "23514");
+  await insertPayment("pi_test_5", 1235, "UNKNOWN_RECONCILE");
 
-  const op = "INSERT INTO payments.payment_operations (payment_id, operation, operation_key, request_hash) VALUES ($1, 'CAPTURE', 'capture-ride-1', 'h') RETURNING id";
-  const opId = (await pool.query(op, [payment])).rows[0].id;
-  await rejectsWithCode(pool.query(op, [payment]), "23505");
+  const op = `INSERT INTO payments.payment_operations (payment_id, operation, operation_key, request_hash)
+              VALUES ($1, 'CAPTURE', $2, 'h') RETURNING id`;
+  await pool.query(op, [payment, "payment:capture-ride-1"]);
+  await rejectsWithCode(pool.query(op, [payment, "payment:capture-ride-1"]), "23505");
+  await rejectsWithCode(pool.query(op, [(await insertPayment(null)).rows[0].id, "payment:capture-ride-1"]), "23505");
+  // A refund operation must name its refund, and only a refund operation may.
+  await rejectsWithCode(
+    pool.query("INSERT INTO payments.payment_operations (payment_id, operation, operation_key, request_hash) VALUES ($1, 'REFUND', 'payment:refund-x', 'h')", [payment]),
+    "23514",
+  );
 
   const webhook = "INSERT INTO payments.webhook_inbox (provider_account, event_id, event_type, livemode, payload) VALUES ('acct_test', 'evt_1', 'payment_intent.succeeded', false, '{}')";
   await pool.query(webhook);
   await rejectsWithCode(pool.query(webhook), "23505");
+});
 
-  const { rows } = await pool.query(
-    "INSERT INTO payments.ledger_entries (payment_id, operation_id, entry_type, amount_minor, currency) VALUES ($1, $2, 'CAPTURE', 1235, 'USD') RETURNING id",
-    [payment, opId],
+test("ledger: balanced double entry checked at commit, unique provider reference, refunds <= captures, append-only", async () => {
+  const { rows: [{ id: payment }] } = await pool.query(
+    `INSERT INTO payments.payments (ride_id, user_id, quote_id, amount_minor, currency, state, authorized_minor, captured_minor)
+     VALUES ($1, $2, $3, 1995, 'USD', 'CAPTURED', 1995, 1995) RETURNING id`,
+    [randomUUID(), randomUUID(), randomUUID()],
   );
-  await rejectsWithCode(pool.query("UPDATE payments.ledger_entries SET amount_minor = 1 WHERE id = $1", [rows[0].id]), "P0001");
-  await rejectsWithCode(pool.query("DELETE FROM payments.ledger_entries WHERE id = $1", [rows[0].id]), "P0001");
+  const post = (kind: "CAPTURE" | "REFUND", ref: string, amount: number, lines: [string, string, number][]) =>
+    withTransaction(pool, async (client) => {
+      const { rows } = await client.query(
+        "INSERT INTO payments.ledger_transactions (payment_id, kind, provider_ref, amount_minor, currency) VALUES ($1, $2, $3, $4, 'USD') RETURNING id",
+        [payment, kind, ref, amount],
+      );
+      for (const [account, direction, value] of lines) {
+        await client.query(
+          `INSERT INTO payments.ledger_entries (payment_id, transaction_id, entry_type, account, direction, amount_minor, currency)
+           VALUES ($1, $2, $3, $4, $5, $6, 'USD')`,
+          [payment, rows[0].id, kind, account, direction, value],
+        );
+      }
+      return rows[0].id as string;
+    });
+  const capture: [string, string, number][] = [["processor_receivable", "DEBIT", 1995], ["rider_payments", "CREDIT", 1995]];
+
+  await rejectsWithCode(post("CAPTURE", "ch_unbalanced", 1995, [["processor_receivable", "DEBIT", 1995], ["rider_payments", "CREDIT", 1990]]), "23514");
+  await rejectsWithCode(post("CAPTURE", "ch_no_lines", 1995, []), "23514");
+  await rejectsWithCode(post("CAPTURE", "ch_negative", 1995, [["processor_receivable", "DEBIT", -1995], ["rider_payments", "CREDIT", -1995]]), "23514");
+  const captureTx = await post("CAPTURE", "ch_1", 1995, capture);
+  await rejectsWithCode(post("CAPTURE", "ch_1", 1995, capture), "23505");
+
+  const refund = (amount: number): [string, string, number][] => [["rider_payments", "DEBIT", amount], ["processor_receivable", "CREDIT", amount]];
+  await post("REFUND", "re_1", 500, refund(500));
+  await rejectsWithCode(post("REFUND", "re_2", 1496, refund(1496)), "23514");
+  await post("REFUND", "re_3", 1495, refund(1495));
+
+  const { rows } = await pool.query("SELECT kind, count(*)::int AS n FROM payments.ledger_transactions WHERE payment_id = $1 GROUP BY kind ORDER BY kind", [payment]);
+  assert.deepEqual(rows, [{ kind: "CAPTURE", n: 1 }, { kind: "REFUND", n: 2 }], "rejected transactions left nothing behind");
+  await rejectsWithCode(pool.query("UPDATE payments.ledger_entries SET amount_minor = 1 WHERE transaction_id = $1", [captureTx]), "P0001");
+  await rejectsWithCode(pool.query("DELETE FROM payments.ledger_entries WHERE transaction_id = $1", [captureTx]), "P0001");
+  await rejectsWithCode(pool.query("UPDATE payments.ledger_transactions SET amount_minor = 1 WHERE id = $1", [captureTx]), "P0001");
+  await rejectsWithCode(pool.query("DELETE FROM payments.ledger_transactions WHERE id = $1", [captureTx]), "P0001");
 });
 
 test("outbox ordering key and consumer inbox are unique", async () => {
@@ -228,8 +274,18 @@ test("domain roles see only their own schema; the ledger role cannot rewrite his
     has_schema_privilege('uber_rides_rw', 'payments', 'USAGE') AS other_schema,
     has_table_privilege('uber_rides_rw', 'rides.rides', 'INSERT') AS own_insert,
     has_table_privilege('uber_payments_rw', 'payments.ledger_entries', 'INSERT') AS ledger_insert,
-    has_table_privilege('uber_payments_rw', 'payments.ledger_entries', 'UPDATE') AS ledger_update`);
-  assert.deepEqual(rows[0], { own_schema: true, other_schema: false, own_insert: true, ledger_insert: true, ledger_update: false });
+    has_table_privilege('uber_payments_rw', 'payments.ledger_entries', 'UPDATE') AS ledger_update,
+    has_table_privilege('uber_payments_rw', 'payments.ledger_transactions', 'INSERT') AS ledger_tx_insert,
+    has_table_privilege('uber_payments_rw', 'payments.ledger_transactions', 'DELETE') AS ledger_tx_delete`);
+  assert.deepEqual(rows[0], {
+    own_schema: true,
+    other_schema: false,
+    own_insert: true,
+    ledger_insert: true,
+    ledger_update: false,
+    ledger_tx_insert: true,
+    ledger_tx_delete: false,
+  });
 });
 
 test("radius fallback uses the GiST index and matches a full scan", async () => {

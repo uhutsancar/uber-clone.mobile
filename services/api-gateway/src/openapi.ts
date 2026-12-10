@@ -32,6 +32,7 @@ export function buildOpenApi(routes: readonly GatewayRoute[]) {
       ...(route.request ? { requestBody: { required: false, content: json(route.request) } } : {}),
       responses: {
         [route.status ?? 200]: { description: route.status === 201 ? "Created" : "OK", content: json(route.response) },
+        ...(route.accepted ? { 202: { description: "Accepted: still in progress, retry after Retry-After", content: json(route.accepted) } } : {}),
         default: { description: "Error (401, 403, 404, 409, 422, 429, 503)", content: json(ApiErrorSchema) },
       },
     };

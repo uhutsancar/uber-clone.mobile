@@ -6,10 +6,12 @@ import {
 
 import type {
   Driver as ContractDriver,
+  Quote as ContractQuote,
   Ride as ContractRide,
 } from "@uber-clone/contracts";
 
 declare type Driver = ContractDriver;
+declare type Quote = ContractQuote;
 declare type Ride = ContractRide;
 
 declare interface MarkerData {
@@ -74,11 +76,10 @@ declare interface InputFieldProps extends TextInputProps {
 }
 
 declare interface PaymentProps {
-  fullName: string;
-  email: string;
-  amount: string;
-  driverId: number;
-  rideTime: number;
+  /** The server quote being booked: the only source of the price. */
+  quote: Quote;
+  /** Booking answered quote_expired: fetch a new price. */
+  onQuoteExpired: () => void;
 }
 
 declare interface LocationStore {

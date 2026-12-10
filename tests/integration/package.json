@@ -15,10 +15,12 @@
     "@uber-clone/driver": "*",
     "@uber-clone/identity": "*",
     "@uber-clone/kafka": "*",
+    "@uber-clone/payment": "*",
     "@uber-clone/ride": "*",
     "@uber-clone/routing-pricing": "*",
     "@uber-clone/service-kit": "*",
-    "ioredis": "^6.1.1"
+    "ioredis": "^6.1.1",
+    "stripe": "^23.3.0"
   },
   "devDependencies": {
     "@types/node": "~24.2.1",

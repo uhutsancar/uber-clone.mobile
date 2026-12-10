@@ -5,7 +5,6 @@ export type ActorType = "RIDER" | "DRIVER" | "SYSTEM" | "OPERATOR";
 
 export type RideCommand =
   | "PAYMENT_AUTHORIZED"
-  | "PAYMENT_FAILED"
   | "RESERVE"
   | "RELEASE_OFFER"
   | "ACCEPT_OFFER"
@@ -33,10 +32,12 @@ interface Rule {
  * The ride state machine of docs/spec/03 §6.4. Payment state is separate and
  * never moves a ride backwards. IN_PROGRESS cannot be cancelled by the normal
  * cancel command: stopping a started trip is a separate audited operation.
+ * Booking emits RideCreated (AWAITING_PAYMENT); the authorized payment emits
+ * RideRequested, the dispatch trigger (docs/spec/04 §8.1). A failed or
+ * cancelled payment cancels the ride through CANCEL (actor SYSTEM).
  */
 export const RULES: Readonly<Record<RideCommand, Rule>> = {
-  PAYMENT_AUTHORIZED: { from: ["AWAITING_PAYMENT"], to: "SEARCHING", actors: ["SYSTEM"], event: "RideSearchStarted", repeatable: true },
-  PAYMENT_FAILED: { from: ["AWAITING_PAYMENT"], to: "CANCELLED", actors: ["SYSTEM"], event: "RideCancelled", repeatable: true },
+  PAYMENT_AUTHORIZED: { from: ["AWAITING_PAYMENT"], to: "SEARCHING", actors: ["SYSTEM"], event: "RideRequested", repeatable: true },
   RESERVE: { from: ["SEARCHING"], to: "OFFERED", actors: ["SYSTEM"], event: "DriverReserved", repeatable: false },
   RELEASE_OFFER: { from: ["OFFERED"], to: "SEARCHING", actors: ["DRIVER", "SYSTEM"], event: "OfferReleased", repeatable: false },
   ACCEPT_OFFER: { from: ["OFFERED"], to: "DRIVER_ASSIGNED", actors: ["DRIVER"], event: "DriverAssigned", repeatable: false },
@@ -80,4 +81,15 @@ export function decideTransition(
   if (expectedVersion !== undefined && expectedVersion !== ride.version) return { kind: "rejected", reason: "version_conflict" };
   if (!rule.from.includes(ride.state)) return { kind: "rejected", reason: "invalid_transition" };
   return { kind: "apply", to: rule.to, event: rule.event };
+}
+
+/** Payment states that let a trip start (the hold exists and has not been released or captured). */
+export const START_PAYMENT_STATE = "AUTHORIZED";
+/** A trip does not start on an authorization that expires within this margin (card holds last about 7 days). */
+export const START_AUTHORIZATION_MARGIN_MS = 2 * 60 * 60 * 1000;
+
+/** The ride's payment projection allows START: authorized, and not about to expire. */
+export function paymentAllowsStart(payment: { state: string | null; authorizedUntil: Date | null }, now: Date): boolean {
+  if (payment.state !== START_PAYMENT_STATE) return false;
+  return payment.authorizedUntil === null || payment.authorizedUntil.getTime() - now.getTime() > START_AUTHORIZATION_MARGIN_MS;
 }

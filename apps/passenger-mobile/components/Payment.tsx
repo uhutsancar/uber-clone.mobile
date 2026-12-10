@@ -1,109 +1,148 @@
 import { useAuth } from "@clerk/clerk-expo";
-import { useStripe } from "@stripe/stripe-react-native";
+import { PaymentSheetError, useStripe } from "@stripe/stripe-react-native";
+import { ApiError } from "@uber-clone/api-client";
+import { formatMinorUnits, type PaymentSession, type PaymentStatus } from "@uber-clone/contracts";
+import { uuid } from "expo";
 import { router } from "expo-router";
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { Alert, Image, Text, View } from "react-native";
-import { ReactNativeModal } from "react-native-modal";
 
+import CenteredModal from "@/components/CenteredModal";
 import CustomButton from "@/components/CustomButton";
 import { images } from "@/constants";
-import { fetchAPI } from "@/lib/fetch";
-import { useLocationStore } from "@/store";
+import { api, sessionToken } from "@/lib/api";
 import { PaymentProps } from "@/types/type";
 
-const Payment = ({
-  fullName,
-  email,
-  amount,
-  driverId,
-  rideTime,
-}: PaymentProps) => {
+/** Server states in which the card hold is in place (or the trip already paid). */
+const HELD = new Set<PaymentStatus["state"]>(["AUTHORIZED", "CAPTURE_PENDING", "CAPTURED"]);
+/** Server states that end the attempt: nothing is held. */
+const CLOSED = new Set<PaymentStatus["state"]>(["CANCELLED", "CANCEL_PENDING", "FAILED", "REFUNDED"]);
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The ride's PaymentIntent; the server answers 202 while it is still being created. */
+async function paymentSession(token: string, rideId: string): Promise<PaymentSession> {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const result = await api.getPaymentSession(token, rideId);
+    if (result.status === "ready") return result.session;
+    await wait(Math.min(5, Math.max(1, result.retryAfterSeconds)) * 1000);
+  }
+  throw new Error("Your payment is still being prepared. You have not been charged; try again in a moment.");
+}
+
+/** After PaymentSheet: the server state decides, a webhook may arrive a little later than the sheet closes. */
+async function settledStatus(token: string, rideId: string): Promise<PaymentStatus> {
+  let status = await api.getPaymentStatus(token, rideId);
+  for (let attempt = 0; attempt < 12 && !HELD.has(status.state) && !CLOSED.has(status.state); attempt++) {
+    if (status.state === "CREATED" && status.lastErrorCode) break;
+    await wait(1500);
+    status = await api.getPaymentStatus(token, rideId);
+  }
+  return status;
+}
+
+function bookingErrorMessage(error: unknown): [title: string, message: string] {
+  if (!(error instanceof ApiError)) return ["Booking failed", error instanceof Error ? error.message : String(error)];
+  switch (error.code) {
+    case "dispatch_unavailable":
+      return ["No drivers available", error.message];
+    case "active_ride_exists":
+      return ["Ride in progress", error.message];
+    case "request_in_progress":
+      return ["Still booking", "Your booking is still being processed. Wait a moment and tap Confirm Ride again."];
+    default:
+      return error.status === null
+        ? ["Connection problem", "Check your connection and tap Confirm Ride again. The same booking is reused, so you are never booked or charged twice."]
+        : ["Booking failed", error.message];
+  }
+}
+
+const Payment = ({ quote, onQuoteExpired }: PaymentProps) => {
+  const { getToken } = useAuth();
   const { initPaymentSheet, presentPaymentSheet } = useStripe();
-  const {
-    userAddress,
-    userLongitude,
-    userLatitude,
-    destinationLatitude,
-    destinationAddress,
-    destinationLongitude,
-  } = useLocationStore();
-
-  const { userId } = useAuth();
-  const [success, setSuccess] = useState<boolean>(false);
+  // One booking per quote: every retry (double tap, timeout, sheet dismissed) sends the same
+  // Idempotency-Key and, once the ride exists, reuses it instead of booking again.
+  const booking = useRef<{ quoteId: string; key: string; rideId: string | null } | null>(null);
+  const cancellation = useRef<{ rideId: string; key: string } | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [result, setResult] = useState<PaymentStatus | null>(null);
 
-  const openPaymentSheet = async () => {
+  const price = formatMinorUnits(quote.amountMinor, quote.currency);
+
+  const confirmRide = async () => {
     if (isProcessing) return;
-
-    if (
-      userLatitude === null ||
-      userLongitude === null ||
-      destinationLatitude === null ||
-      destinationLongitude === null
-    ) {
-      Alert.alert("Missing location", "Please select pickup and destination.");
-      return;
-    }
-
     setIsProcessing(true);
-
     try {
-      await initializePaymentSheet();
+      const token = await sessionToken(getToken);
+      if (booking.current?.quoteId !== quote.quoteId) booking.current = { quoteId: quote.quoteId, key: uuid.v4(), rideId: null };
+      const current = booking.current;
+      current.rideId ??= (await api.createRide(token, quote.quoteId, current.key)).rideId;
+      const rideId = current.rideId;
 
-      const { error } = await presentPaymentSheet();
-
-      if (error) {
-        Alert.alert(`Error code: ${error.code}`, error.message);
+      const session = await paymentSession(token, rideId);
+      if (CLOSED.has(session.state)) {
+        booking.current = null;
+        onQuoteExpired();
+        Alert.alert("Booking closed", "This booking was cancelled before it was paid. You have not been charged; request the ride again.");
         return;
       }
+      if (session.clientSecret) {
+        const init = await initPaymentSheet({
+          merchantDisplayName: "Example, Inc.",
+          paymentIntentClientSecret: session.clientSecret,
+          returnURL: "uberclonemobile://book-ride",
+        });
+        if (init.error) throw new Error(init.error.message);
+        const { error } = await presentPaymentSheet();
+        if (error) {
+          Alert.alert(
+            error.code === PaymentSheetError.Canceled ? "Payment not completed" : "Payment failed",
+            error.code === PaymentSheetError.Canceled
+              ? "You have not been charged. Tap Confirm Ride to finish paying for this booking."
+              : `${error.message} You have not been charged.`,
+          );
+          return;
+        }
+      }
 
-      await fetchAPI("/(api)/ride/create", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          origin_address: userAddress,
-          destination_address: destinationAddress,
-          origin_latitude: userLatitude,
-          origin_longitude: userLongitude,
-          destination_latitude: destinationLatitude,
-          destination_longitude: destinationLongitude,
-          ride_time: rideTime.toFixed(0),
-          fare_price: parseInt(amount) * 100,
-          payment_status: "paid",
-          driver_id: driverId,
-          user_id: userId,
-        }),
-      });
-
-      setSuccess(true);
-    } catch (e) {
-      Alert.alert("Payment init/present error", String(e));
+      const status = await settledStatus(token, rideId);
+      if (status.state === "CREATED" && status.lastErrorCode) {
+        Alert.alert("Card declined", "Your card was declined and you have not been charged. Tap Confirm Ride to try another card.");
+        return;
+      }
+      setResult(status);
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "quote_expired") {
+        onQuoteExpired();
+        Alert.alert("Price updated", "The price for this trip has expired and was refreshed. Check it and tap Confirm Ride again.");
+        return;
+      }
+      const [title, message] = bookingErrorMessage(error);
+      Alert.alert(title, message);
     } finally {
       setIsProcessing(false);
     }
   };
 
-  const initializePaymentSheet = async () => {
-    const { paymentIntent } = await fetchAPI("/(api)/(stripe)/create", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: fullName || email.split("@")[0],
-        email: email,
-        amount: amount,
-      }),
-    });
-
-    const { error } = await initPaymentSheet({
-      merchantDisplayName: "Example, Inc.",
-      paymentIntentClientSecret: paymentIntent.client_secret,
-      returnURL: "uberclonemobile://book-ride",
-    });
-
-    if (error) {
-      throw error;
+  const cancelRide = async () => {
+    if (!result || isProcessing) return;
+    setIsProcessing(true);
+    try {
+      if (cancellation.current?.rideId !== result.rideId) cancellation.current = { rideId: result.rideId, key: uuid.v4() };
+      await api.cancelRide(await sessionToken(getToken), result.rideId, cancellation.current.key);
+      booking.current = null;
+      setResult(null);
+      onQuoteExpired();
+      Alert.alert("Ride cancelled", "The hold on your card is being released. You have not been charged.");
+    } catch (error) {
+      Alert.alert("Could not cancel", error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsProcessing(false);
     }
   };
+
+  const held = result !== null && HELD.has(result.state);
+  const closed = result !== null && CLOSED.has(result.state);
 
   return (
     <>
@@ -111,35 +150,45 @@ const Payment = ({
         title={isProcessing ? "Processing..." : "Confirm Ride"}
         className={`my-8 ${isProcessing ? "opacity-60" : ""}`}
         disabled={isProcessing}
-        onPress={openPaymentSheet}
+        onPress={confirmRide}
       />
 
-      <ReactNativeModal
-        isVisible={success}
-        onBackdropPress={() => setSuccess(false)}
-      >
+      <CenteredModal visible={result !== null} onBackdropPress={() => setResult(null)}>
         <View
           className="w-full self-center items-center justify-center rounded-2xl bg-white p-7"
           style={{ maxWidth: 520 }}
         >
-          <Image source={images.check} className="w-28 h-28 mt-5" />
+          {held && <Image source={images.check} className="w-28 h-28 mt-5" />}
           <Text className="text-2xl text-center font-JakartaBold mt-5">
-            Booking placed successfully
+            {held ? "Booking placed successfully" : closed ? "Payment not completed" : "Confirming your payment"}
           </Text>
           <Text className="text-md text-general-200 font-JakartaRegular text-center mt-3">
-            Thank you for your booking. Your reservation has been successfully
-            placed. Please proceed with your trip.
+            {held
+              ? `${price} is on hold on your card, not charged. You are charged after the trip; if the ride is cancelled the hold is released.`
+              : closed
+                ? "This booking was closed and nothing is held on your card."
+                : "Stripe is still confirming your card. Nothing has been charged; your ride starts looking for a driver as soon as the hold is confirmed."}
           </Text>
           <CustomButton
             title="Back Home"
             onPress={() => {
-              setSuccess(false);
+              setResult(null);
               router.push("/(root)/(tabs)/home");
             }}
             className="mt-5"
           />
+          {result !== null && !closed && result.state !== "CAPTURED" && (
+            <CustomButton
+              title={isProcessing ? "Cancelling..." : "Cancel Ride"}
+              bgVariant="outline"
+              textVariant="primary"
+              disabled={isProcessing}
+              onPress={cancelRide}
+              className="mt-3"
+            />
+          )}
         </View>
-      </ReactNativeModal>
+      </CenteredModal>
     </>
   );
 };

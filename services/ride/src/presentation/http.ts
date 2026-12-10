@@ -43,6 +43,8 @@ const FAILURES: Record<RideFailureCode, [number, string]> = {
   idempotency_key_reused: [422, "This Idempotency-Key was used for a different request"],
   invalid_cursor: [422, "The cursor is invalid"],
   pricing_unavailable: [503, "Pricing is temporarily unavailable"],
+  dispatch_unavailable: [503, "No drivers can be dispatched right now; you have not been charged"],
+  payment_not_authorized: [409, "The ride's payment is not authorized"],
 };
 
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9_-]{8,128}$/;
@@ -71,6 +73,9 @@ const toDetails = (ride: RideRecord) =>
     createdAt: ride.createdAt.toISOString(),
     updatedAt: ride.updatedAt.toISOString(),
     completedAt: ride.completedAt?.toISOString() ?? null,
+    payment: ride.payment
+      ? { state: ride.payment.state, authorizedUntil: ride.payment.authorizedUntil?.toISOString() ?? null }
+      : null,
   });
 
 async function run<T>(work: () => Promise<T>): Promise<T> {
@@ -79,7 +84,8 @@ async function run<T>(work: () => Promise<T>): Promise<T> {
   } catch (error) {
     if (!(error instanceof RideFailure)) throw error;
     const [status, message] = FAILURES[error.code];
-    throw new HttpError(status, error.code, message, status === 503 ? { headers: { "retry-after": "5" } } : {});
+    const retryAfter = error.code === "dispatch_unavailable" ? "60" : "5";
+    throw new HttpError(status, error.code, message, status === 503 ? { headers: { "retry-after": retryAfter } } : {});
   }
 }
 

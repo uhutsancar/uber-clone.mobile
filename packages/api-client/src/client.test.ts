@@ -90,6 +90,95 @@ test("getMe calls the gateway with the session token and parses the v1 contract"
   assert.deepEqual(call, { url: "http://127.0.0.1:8080/v1/me", auth: "Bearer tok_1" });
 });
 
+const RIDE_ID = "0190f5d2-7b9a-7cc1-9f43-5e2d4a6b8c02";
+const PAYMENT_ID = "0190f5d2-7b9a-7cc1-9f43-5e2d4a6b8c03";
+const QUOTE_ID = "0190f5d2-7b9a-7cc1-9f43-5e2d4a6b8c04";
+
+const recorder = (respond: () => Response) => {
+  const calls: { url: string; method: string; headers: Headers; body: unknown }[] = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    calls.push({
+      url: String(input),
+      method: init?.method ?? "GET",
+      headers: new Headers(init?.headers),
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+    });
+    return respond();
+  };
+  return { calls, api: createApiClient({ gatewayUrl: "http://127.0.0.1:8180", fetchImpl }) };
+};
+
+const rideDetails = {
+  rideId: RIDE_ID,
+  state: "AWAITING_PAYMENT",
+  version: 0,
+  quoteId: QUOTE_ID,
+  category: "STANDARD",
+  regionId: "global",
+  pickup: { lat: 41, lon: 29, address: "A" },
+  dropoff: { lat: 41.1, lon: 29.1, address: null },
+  amountMinor: 1995,
+  currency: "USD",
+  createdAt: "2026-12-10T10:00:00.000Z",
+  updatedAt: "2026-12-10T10:00:00.000Z",
+  completedAt: null,
+  payment: null,
+};
+
+test("createRide sends only the quote id, with the Idempotency-Key and the session token", async () => {
+  const { calls, api } = recorder(() => jsonResponse(rideDetails, 201));
+  const ride = await api.createRide("tok_1", QUOTE_ID, "key-1");
+  assert.equal(ride.amountMinor, 1995);
+  assert.equal(calls[0]!.url, "http://127.0.0.1:8180/v1/rides");
+  assert.equal(calls[0]!.method, "POST");
+  assert.deepEqual(calls[0]!.body, { quoteId: QUOTE_ID }, "no client fare, currency or status");
+  assert.equal(calls[0]!.headers.get("Idempotency-Key"), "key-1");
+  assert.equal(calls[0]!.headers.get("Authorization"), "Bearer tok_1");
+});
+
+test("gateway errors keep their code, message and Retry-After", async () => {
+  const { api } = recorder(
+    () =>
+      new Response(
+        JSON.stringify({ code: "dispatch_unavailable", message: "No drivers can be dispatched right now; you have not been charged" }),
+        { status: 503, headers: { "Content-Type": "application/json", "Retry-After": "60" } },
+      ),
+  );
+  await assert.rejects(api.createRide("tok_1", QUOTE_ID, "key-1"), (error: unknown) => {
+    assert.ok(error instanceof ApiError);
+    assert.equal(error.status, 503);
+    assert.equal(error.code, "dispatch_unavailable");
+    assert.equal(error.retryAfterSeconds, 60);
+    assert.match(error.message, /not been charged/);
+    return true;
+  });
+});
+
+test("payment session: 202 means preparing (retry after), 200 carries the client secret for PaymentSheet", async () => {
+  let preparing = true;
+  const { calls, api } = recorder(() =>
+    preparing
+      ? new Response(JSON.stringify({ rideId: RIDE_ID, status: "preparing" }), {
+          status: 202,
+          headers: { "Content-Type": "application/json", "Retry-After": "1" },
+        })
+      : jsonResponse({ paymentId: PAYMENT_ID, rideId: RIDE_ID, state: "CREATED", amountMinor: 1995, currency: "USD", clientSecret: "pi_x_secret_y" }),
+  );
+  assert.deepEqual(await api.getPaymentSession("tok_1", RIDE_ID), { status: "preparing", retryAfterSeconds: 1 });
+  preparing = false;
+  const ready = await api.getPaymentSession("tok_1", RIDE_ID);
+  assert.equal(ready.status, "ready");
+  assert.equal(ready.status === "ready" && ready.session.clientSecret, "pi_x_secret_y");
+  assert.equal(calls[0]!.url, `http://127.0.0.1:8180/v1/rides/${RIDE_ID}/payment-session`);
+  assert.deepEqual(calls[0]!.body, {}, "amount, currency and customer are server-owned");
+});
+
+test("ride ids are path-encoded and a payment status that breaks the contract is rejected", async () => {
+  const { calls, api } = recorder(() => jsonResponse({ state: "PAID" }));
+  await assert.rejects(api.getPaymentStatus("tok_1", "a/../b"), /expected contract/);
+  assert.equal(calls[0]!.url, "http://127.0.0.1:8180/v1/rides/a%2F..%2Fb/payment-status");
+});
+
 test("getMe without a configured gateway fails before any request", async () => {
   const api = createApiClient({
     fetchImpl: async () => {

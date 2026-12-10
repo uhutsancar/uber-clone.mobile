@@ -33,9 +33,15 @@
     "db:logins": "docker compose run --rm --build db-logins",
     "test:db": "docker compose --profile test run --rm --build db-test && docker compose --profile test rm -sf test-postgres",
     "test:services": "node infra/scripts/test-services.mjs",
-    "core:up": "docker compose --profile core up -d --build ride && docker compose --profile core up -d --build --wait api-gateway identity driver routing-pricing",
+    "core:up": "docker compose --profile core up -d --build ride payment && docker compose --profile core up -d --build --wait api-gateway identity driver routing-pricing",
     "core:logs": "docker compose --profile core logs --tail 100 api-gateway identity driver",
     "dev:passenger": "npm run infra:up && npm run mobile:start",
-    "test:kafka-restart": "node infra/scripts/kafka-restart-test.mjs"
+    "test:kafka-restart": "node infra/scripts/kafka-restart-test.mjs",
+    "test:stripe-sandbox": "docker compose --profile sandbox run --rm --build stripe-sandbox-test",
+    "stripe:webhook-secret": "node infra/scripts/stripe-webhook-secret.mjs",
+    "sandbox:up": "docker compose --profile sandbox up -d --build --wait sandbox-stack stripe-cli",
+    "sandbox:logs": "docker compose --profile sandbox logs --tail 100 sandbox-stack",
+    "sandbox:drive": "docker compose --profile sandbox exec sandbox-stack node tests/integration/sandbox/drive.ts",
+    "sandbox:down": "docker compose --profile sandbox rm -sfv sandbox-stack stripe-cli test-postgres test-redis test-kafka"
   }
 }

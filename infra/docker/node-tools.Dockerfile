@@ -22,6 +22,7 @@ COPY services/identity/package.json services/identity/
 COPY services/driver/package.json services/driver/
 COPY services/routing-pricing/package.json services/routing-pricing/
 COPY services/ride/package.json services/ride/
+COPY services/payment/package.json services/payment/
 COPY packages/kafka/package.json packages/kafka/
 COPY tools/infra-smoke/package.json tools/infra-smoke/
 COPY tests/integration/package.json tests/integration/

@@ -29,16 +29,18 @@ const ConfirmRide = () => {
         ListEmptyComponent={
           <View className="items-center justify-center py-10">
             <Text className="text-center text-general-200">
-              No drivers are available right now.
+              No drivers to choose from right now. Continue to see your price;
+              you are never charged if no driver can be dispatched.
             </Text>
           </View>
         }
         ListFooterComponent={
           <View className="mt-6 pb-2">
+            {/* A listed driver must be picked; with none listed, dispatch assigns one after booking. */}
             <CustomButton
               title="Select Ride"
-              disabled={selectedDriver === null}
-              className={selectedDriver === null ? "opacity-50" : ""}
+              disabled={drivers.length > 0 && selectedDriver === null}
+              className={drivers.length > 0 && selectedDriver === null ? "opacity-50" : ""}
               onPress={() => router.push("/(root)/book-ride")}
             />
           </View>

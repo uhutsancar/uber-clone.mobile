@@ -11,9 +11,9 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
-import { ReactNativeModal } from "react-native-modal";
 import { SafeAreaView } from "react-native-safe-area-context";
 
+import CenteredModal from "@/components/CenteredModal";
 import CustomButton from "@/components/CustomButton";
 import InputField from "@/components/InputField";
 import OAuth from "@/components/OAuth";
@@ -203,22 +203,17 @@ const SignUp = () => {
         </ScrollView>
       </KeyboardAvoidingView>
 
-      <ReactNativeModal
-        isVisible={verificationVisible}
-        avoidKeyboard
+      <CenteredModal
+        visible={verificationVisible}
         onBackdropPress={() =>
           setVerification((current) => ({ ...current, state: "default" }))
         }
-        onModalHide={() => {
+        onHide={() => {
           if (verification.state === "success") {
             setShowSuccessModal(true);
           }
         }}
-        style={{ margin: 20 }}
       >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === "ios" ? "padding" : undefined}
-        >
           <View
             className="w-full self-center rounded-2xl bg-white px-6 py-8"
             style={{ maxWidth: 520 }}
@@ -262,13 +257,9 @@ const SignUp = () => {
               }`}
             />
           </View>
-        </KeyboardAvoidingView>
-      </ReactNativeModal>
+      </CenteredModal>
 
-      <ReactNativeModal
-        isVisible={showSuccessModal}
-        style={{ margin: 20 }}
-      >
+      <CenteredModal visible={showSuccessModal}>
         <View
           className="w-full self-center rounded-2xl bg-white px-6 py-8"
           style={{ maxWidth: 520 }}
@@ -293,7 +284,7 @@ const SignUp = () => {
             className="mt-5"
           />
         </View>
-      </ReactNativeModal>
+      </CenteredModal>
     </SafeAreaView>
   );
 };

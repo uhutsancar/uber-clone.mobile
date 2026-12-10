@@ -98,6 +98,27 @@ export const RideStateSchema = z.enum([
 
 const RidePlaceSchema = z.object({ lat: z.number(), lon: z.number(), address: z.string().nullable() });
 
+/**
+ * Payment states (docs/spec/04 §8.3), owned by the payment service. AUTHORIZED
+ * is a card hold, not a charge: money moves only at CAPTURED. There is no
+ * client-settable "paid" field anywhere.
+ */
+export const PaymentStateSchema = z.enum([
+  "CREATED",
+  "REQUIRES_ACTION",
+  "AUTHORIZATION_PENDING",
+  "AUTHORIZED",
+  "CAPTURE_PENDING",
+  "CAPTURED",
+  "CANCEL_PENDING",
+  "CANCELLED",
+  "REFUND_PENDING",
+  "PARTIALLY_REFUNDED",
+  "REFUNDED",
+  "FAILED",
+  "UNKNOWN_RECONCILE",
+]);
+
 /** A ride as its rider sees it (GET /v1/rides/:rideId, history items, command results). */
 export const RideDetailsSchema = z.object({
   rideId: z.uuid(),
@@ -113,6 +134,8 @@ export const RideDetailsSchema = z.object({
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
   completedAt: z.iso.datetime().nullable(),
+  /** The ride's projection of its payment (null until the payment service reports one). */
+  payment: z.object({ state: PaymentStateSchema, authorizedUntil: z.iso.datetime().nullable() }).nullable(),
 });
 
 /** Body of POST /v1/rides (with an Idempotency-Key header). Everything else comes from the quote. */
@@ -133,6 +156,42 @@ export const RideHistoryQuerySchema = z.strictObject({
 export const RideHistoryPageSchema = z.object({
   items: z.array(RideDetailsSchema),
   nextCursor: z.string().nullable(),
+});
+
+/** Body of POST /v1/rides/:rideId/payment-session: nothing; amount, currency and customer are server-owned. */
+export const PaymentSessionRequestSchema = z.strictObject({});
+
+/**
+ * 200 of POST /v1/rides/:rideId/payment-session: the ride's single, stable
+ * PaymentIntent. clientSecret feeds PaymentSheet and is null once there is
+ * nothing left for the rider to confirm (already authorized, or closed).
+ */
+export const PaymentSessionSchema = z.object({
+  paymentId: z.uuid(),
+  rideId: z.uuid(),
+  state: PaymentStateSchema,
+  amountMinor: AmountMinorSchema,
+  currency: CurrencySchema,
+  clientSecret: z.string().min(1).nullable(),
+});
+
+/** 202 of the same route: the intent is still being created; retry after Retry-After seconds. */
+export const PaymentPreparingSchema = z.object({ rideId: z.uuid(), status: z.literal("preparing") });
+
+/** GET /v1/rides/:rideId/payment-status: server state only. */
+export const PaymentStatusSchema = z.object({
+  paymentId: z.uuid(),
+  rideId: z.uuid(),
+  state: PaymentStateSchema,
+  amountMinor: AmountMinorSchema,
+  currency: CurrencySchema,
+  authorizedMinor: AmountMinorSchema,
+  capturedMinor: AmountMinorSchema,
+  refundedMinor: AmountMinorSchema,
+  /** Provider decline code of the last failed attempt (e.g. card_declined); the rider may retry. */
+  lastErrorCode: z.string().nullable(),
+  authorizationExpiresAt: z.iso.datetime().nullable(),
+  updatedAt: z.iso.datetime(),
 });
 
 /** Outbox/Kafka event envelope (docs/spec/03 §9.2). */
@@ -165,3 +224,6 @@ export type Quote = z.infer<typeof QuoteSchema>;
 export type RideState = z.infer<typeof RideStateSchema>;
 export type RideDetails = z.infer<typeof RideDetailsSchema>;
 export type RideHistoryPage = z.infer<typeof RideHistoryPageSchema>;
+export type PaymentState = z.infer<typeof PaymentStateSchema>;
+export type PaymentSession = z.infer<typeof PaymentSessionSchema>;
+export type PaymentStatus = z.infer<typeof PaymentStatusSchema>;

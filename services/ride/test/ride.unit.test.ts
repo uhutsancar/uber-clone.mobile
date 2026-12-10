@@ -3,7 +3,15 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 
 import { decodeCursor, encodeCursor } from "../src/application/history-cursor.ts";
-import { RULES, TERMINAL_STATES, decideTransition, type RideCommand, type RideState } from "../src/domain/ride.ts";
+import {
+  RULES,
+  START_AUTHORIZATION_MARGIN_MS,
+  TERMINAL_STATES,
+  decideTransition,
+  paymentAllowsStart,
+  type RideCommand,
+  type RideState,
+} from "../src/domain/ride.ts";
 
 const ride = (state: RideState, version = 3) => ({ state, version });
 
@@ -50,6 +58,23 @@ test("a repeated command is unchanged even with an old version; offer commands a
   assert.deepEqual(decideTransition(ride("CANCELLED", 5), "CANCEL", "RIDER", 4), { kind: "unchanged" });
   assert.deepEqual(decideTransition(ride("COMPLETED"), "COMPLETE", "DRIVER"), { kind: "unchanged" });
   assert.deepEqual(decideTransition(ride("OFFERED"), "RESERVE", "SYSTEM"), { kind: "rejected", reason: "invalid_transition" });
+});
+
+test("booking emits RideCreated; the authorized payment emits RideRequested (the dispatch trigger)", () => {
+  assert.deepEqual(decideTransition(ride("AWAITING_PAYMENT"), "PAYMENT_AUTHORIZED", "SYSTEM"), { kind: "apply", to: "SEARCHING", event: "RideRequested" });
+  assert.deepEqual(decideTransition(ride("SEARCHING"), "PAYMENT_AUTHORIZED", "SYSTEM"), { kind: "unchanged" });
+  assert.deepEqual(decideTransition(ride("CANCELLED"), "PAYMENT_AUTHORIZED", "SYSTEM"), { kind: "rejected", reason: "invalid_transition" });
+});
+
+test("a trip starts only on a valid, not soon expiring payment authorization", () => {
+  const now = new Date("2026-12-10T12:00:00Z");
+  const later = (ms: number) => new Date(now.getTime() + ms);
+  assert.equal(paymentAllowsStart({ state: "AUTHORIZED", authorizedUntil: later(7 * 24 * 3600_000) }, now), true);
+  assert.equal(paymentAllowsStart({ state: "AUTHORIZED", authorizedUntil: null }, now), true);
+  assert.equal(paymentAllowsStart({ state: "AUTHORIZED", authorizedUntil: later(START_AUTHORIZATION_MARGIN_MS) }, now), false);
+  for (const state of [null, "CREATED", "REQUIRES_ACTION", "AUTHORIZATION_PENDING", "CANCELLED", "FAILED", "UNKNOWN_RECONCILE", "CAPTURED"]) {
+    assert.equal(paymentAllowsStart({ state, authorizedUntil: null }, now), false, String(state));
+  }
 });
 
 test("history cursors round-trip and anything malformed is rejected", () => {

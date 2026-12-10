@@ -1,5 +1,6 @@
 import { useAuth } from "@clerk/clerk-expo";
 import { ApiError, createApiClient } from "@uber-clone/api-client";
+import type { QuoteRequest } from "@uber-clone/contracts";
 import { QueryClient, useQuery } from "@tanstack/react-query";
 
 import { config } from "@/lib/config";
@@ -17,6 +18,14 @@ export const queryKeys = {
   me: (clerkUserId: string) => ["me", clerkUserId] as const,
   drivers: ["drivers"] as const,
   userRides: (userId: string) => ["rides", userId] as const,
+  quote: (clerkUserId: string, trip: QuoteRequest | null) => ["quote", clerkUserId, trip] as const,
+};
+
+/** A Clerk session token for a gateway call; a signed-out session is a 401, never an anonymous request. */
+export const sessionToken = async (getToken: () => Promise<string | null>) => {
+  const token = await getToken();
+  if (!token) throw new ApiError("Not signed in", 401);
+  return token;
 };
 
 export const useDrivers = () =>
@@ -42,12 +51,26 @@ export const useMe = () => {
   const { isSignedIn, userId, getToken } = useAuth();
   return useQuery({
     queryKey: queryKeys.me(userId ?? ""),
-    queryFn: async ({ signal }) => {
-      const token = await getToken();
-      if (!token) throw new ApiError("Not signed in", 401);
-      return api.getMe(token, signal);
-    },
+    queryFn: async ({ signal }) => api.getMe(await sessionToken(getToken), signal),
     enabled: Boolean(isSignedIn && userId && config.apiBaseUrl),
     staleTime: 5 * 60_000,
+  });
+};
+
+/**
+ * The server's price for the trip (POST /v1/quotes). The app never computes or
+ * sends a fare: booking sends only this quote's id. The price shown stays the
+ * one that will be booked; an expired quote is replaced on the next visit, or
+ * when booking reports quote_expired. Only network and 5xx failures are retried.
+ */
+export const useQuote = (trip: QuoteRequest | null) => {
+  const { isSignedIn, userId, getToken } = useAuth();
+  return useQuery({
+    queryKey: queryKeys.quote(userId ?? "", trip),
+    queryFn: async ({ signal }) => api.createQuote(await sessionToken(getToken), trip!, signal),
+    enabled: Boolean(isSignedIn && userId && trip && config.apiBaseUrl),
+    staleTime: (query) => (query.state.data ? Math.max(0, Date.parse(query.state.data.expiresAt) - Date.now() - 15_000) : 0),
+    gcTime: 0,
+    retry: (failures, error) => failures < 1 && !(error instanceof ApiError && error.status !== null && error.status < 500),
   });
 };

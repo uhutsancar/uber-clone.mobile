@@ -28,6 +28,8 @@
 !tests/integration/tsconfig.json
 !tests/integration/test/
 !tests/integration/restart/
+!tests/integration/sandbox/
+!tests/integration/stripe/
 !tools/infra-smoke/package.json
 !tools/infra-smoke/src/
 !infra/kafka/topics.txt

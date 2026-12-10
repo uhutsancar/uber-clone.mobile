@@ -8,10 +8,13 @@
 #   npm run db:migrate      apply pending migrations to DATABASE_URL (owner-approved)
 #   npm run test:db         migrations + constraint/index tests on a disposable PostGIS
 #   npm run db:logins       create/update per-service DB logins from their URLs (owner-approved)
-#   npm run core:up         Faz 3 services: api-gateway (127.0.0.1:8080), identity, driver,
-#                           routing-pricing, ride (each with its outbox relay to Kafka)
+#   npm run core:up         Faz 3/4 services: api-gateway (127.0.0.1:8080), identity, driver,
+#                           routing-pricing, ride, payment (each with its outbox relay to Kafka)
 #   npm run test:services   service typecheck + unit + cross-service integration tests
 #   npm run test:kafka-restart  outbox relay + inbox consumer across a real broker restart
+#   npm run test:stripe-sandbox  payment adapter against the real Stripe test-mode API
+#   npm run sandbox:up      Faz 4C Sandbox smoke: full stack on disposable data
+#                           (127.0.0.1:8180) + Stripe CLI webhook forwarding
 #
 # Never run `docker compose down -v`: it deletes the Kafka/Redis volumes.
 
@@ -323,10 +326,46 @@ services:
       INTERNAL_TOKEN_PUBLIC_JWK_FILE: /run/secrets/internal_token_public_jwk
       ROUTING_PRICING_URL: http://routing-pricing:8083
       KAFKA_BROKERS: kafka:29092
+      # No dispatcher before Faz 5, so booking answers 503 instead of starting a card hold
+      # nobody can serve. An unpaid ride is cancelled after this window.
+      PAYMENT_WINDOW_SECONDS: ${PAYMENT_WINDOW_SECONDS:-900}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     networks: [services, data, egress]
     # Not ready (503) until the rides schema exists (migration 0011 needs PostGIS).
+    healthcheck: *service-health
+    restart: unless-stopped
+    stop_grace_period: 20s
+    deploy:
+      resources:
+        limits: { cpus: "1", memory: 256m }
+    logging: *logging
+
+  # Stripe test mode only (a live key stops it at startup). egress: Stripe API.
+  payment:
+    profiles: ["core"]
+    build:
+      context: .
+      dockerfile: infra/docker/service.Dockerfile
+      target: runtime
+      args: { WORKSPACE: "@uber-clone/payment", SERVICE_DIR: services/payment }
+    image: uber-clone/payment:local
+    init: true
+    secrets: [payment_database_url, internal_token_public_jwk, stripe_secret_key, stripe_webhook_secret]
+    environment:
+      PORT: "8086"
+      DATABASE_URL_FILE: /run/secrets/payment_database_url
+      DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
+      DB_CA_FILE: ${DB_CA_FILE:-}
+      DB_LOCALHOST_ALIAS: host.docker.internal
+      INTERNAL_TOKEN_PUBLIC_JWK_FILE: /run/secrets/internal_token_public_jwk
+      STRIPE_SECRET_KEY_FILE: /run/secrets/stripe_secret_key
+      STRIPE_WEBHOOK_SECRET_FILE: /run/secrets/stripe_webhook_secret
+      KAFKA_BROKERS: kafka:29092
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks: [services, data, egress]
+    # Not ready (503) until the payments saga schema exists (migration 0013).
     healthcheck: *service-health
     restart: unless-stopped
     stop_grace_period: 20s
@@ -351,6 +390,7 @@ services:
       DRIVER_URL: http://driver:8082
       RIDE_URL: http://ride:8084
       ROUTING_PRICING_URL: http://routing-pricing:8083
+      PAYMENT_URL: http://payment:8086
       REDIS_HOST: redis
       REDIS_USERNAME: app
       REDIS_PASSWORD_FILE: /run/secrets/redis_app_password
@@ -385,13 +425,14 @@ services:
     image: uber-clone/migration:local
     init: true
     command: ["logins"]
-    secrets: [database_url, identity_database_url, driver_database_url, ride_database_url, pricing_database_url]
+    secrets: [database_url, identity_database_url, driver_database_url, ride_database_url, pricing_database_url, payment_database_url]
     environment:
       DATABASE_URL_FILE: /run/secrets/database_url
       IDENTITY_DATABASE_URL_FILE: /run/secrets/identity_database_url
       DRIVER_DATABASE_URL_FILE: /run/secrets/driver_database_url
       RIDE_DATABASE_URL_FILE: /run/secrets/ride_database_url
       PRICING_DATABASE_URL_FILE: /run/secrets/pricing_database_url
+      PAYMENT_DATABASE_URL_FILE: /run/secrets/payment_database_url
       DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
       DB_CA_FILE: ${DB_CA_FILE:-}
       DB_LOCALHOST_ALIAS: host.docker.internal
@@ -434,7 +475,7 @@ services:
 
   # Disposable PostGIS for tests only (tmpfs, internal network, no host port).
   test-postgres:
-    profiles: ["test"]
+    profiles: ["test", "sandbox"]
     image: postgis/postgis:18-3.7@sha256:d15ce49573815bae77db4299ef43571efe5cb334eb9002a761492b6ce3f21269
     environment:
       POSTGRES_DB: uber_clone_test
@@ -474,7 +515,7 @@ services:
     logging: *logging
 
   test-redis:
-    profiles: ["test"]
+    profiles: ["test", "sandbox"]
     image: redis:8.12.2-alpine@sha256:1393c3a0ca1888254b6129002eec13320610ba7ca96932c8681d2ecf0cfd4740
     # Throwaway password for an isolated, non-persistent test Redis.
     command: ["redis-server", "--save", "", "--appendonly", "no", "--requirepass", "test"]
@@ -489,7 +530,7 @@ services:
     logging: *logging
 
   test-kafka:
-    profiles: ["test"]
+    profiles: ["test", "sandbox"]
     image: apache/kafka:4.3.2@sha256:852a0d49fc4e656b022e7f23785411802c9a088c78a7c5e39f33969de9c227a7
     hostname: test-kafka
     environment:
@@ -548,6 +589,86 @@ services:
     restart: "no"
     logging: *logging
 
+  # --- Faz 4 Stripe Sandbox (profile sandbox; test mode only, disposable data) ---
+
+  # Stripe CLI webhook forwarding ("Test with a local listener"): signs events with the
+  # CLI's test-mode endpoint secret (`npm run stripe:webhook-secret` stores it in .env
+  # without printing it). The API key comes from the secret file, never the command line.
+  stripe-cli:
+    profiles: ["sandbox"]
+    image: stripe/stripe-cli:v1.56.2@sha256:8d5a5b92f26b884638881b750e7a71aa462da6b37602b3ea61e13e6f5b418651
+    init: true
+    secrets: [stripe_secret_key]
+    entrypoint: ["/bin/sh", "-c", "STRIPE_API_KEY=\"$$(cat /run/secrets/stripe_secret_key)\" exec stripe \"$$@\"", "stripe"]
+    command:
+      - listen
+      - --forward-to
+      - ${STRIPE_FORWARD_TO:-http://sandbox-stack:8180/v1/webhooks/stripe}
+      - --events
+      - payment_intent.created,payment_intent.requires_action,payment_intent.processing,payment_intent.amount_capturable_updated,payment_intent.payment_failed,payment_intent.succeeded,payment_intent.canceled,charge.captured,charge.expired,charge.refunded,charge.refund.updated,refund.created,refund.updated,refund.failed,charge.dispute.created
+    environment:
+      STRIPE_CLI_TELEMETRY_OPTOUT: "1"
+    networks: [egress]
+    restart: "no"
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 128m }
+    logging: *logging
+
+  # The whole backend in one process on the disposable PostGIS/Redis/Kafka of the test
+  # profile, for the device smoke (Expo Go -> adb reverse -> 127.0.0.1:8180). Real Clerk
+  # session verification and real Stripe test mode; the route provider is a labelled
+  # straight-line fixture (B-05: no Google Routes key) and rides can be booked without a dispatcher.
+  sandbox-stack:
+    profiles: ["sandbox"]
+    build:
+      context: .
+      dockerfile: infra/docker/service.Dockerfile
+      target: test
+    image: uber-clone/services-test:local
+    init: true
+    command: ["node", "tests/integration/sandbox/stack.ts"]
+    secrets: [stripe_secret_key, stripe_webhook_secret, clerk_jwt_key]
+    environment:
+      TEST_DATABASE_URL: postgresql://test:test@test-postgres:5432/uber_clone_test
+      DB_SSL_MODE: disable
+      DB_PLAINTEXT_HOSTS: test-postgres
+      TEST_REDIS_HOST: test-redis
+      TEST_REDIS_PASSWORD: test
+      TEST_KAFKA_BROKERS: test-kafka:29092
+      STRIPE_SECRET_KEY_FILE: /run/secrets/stripe_secret_key
+      STRIPE_WEBHOOK_SECRET_FILE: /run/secrets/stripe_webhook_secret
+      CLERK_JWT_KEY_FILE: /run/secrets/clerk_jwt_key
+      CLERK_ISSUER: ${CLERK_ISSUER:-}
+      SANDBOX_PORT: "8180"
+    ports:
+      - "127.0.0.1:8180:8180"
+    networks: [test, egress]
+    depends_on:
+      test-postgres: { condition: service_healthy }
+      test-redis: { condition: service_healthy }
+      test-kafka: { condition: service_healthy }
+    restart: "no"
+    logging: *logging
+
+  # `npm run test:stripe-sandbox`: the Stripe adapter against the real test-mode API
+  # (a few dozen calls: idempotent create/capture/cancel/refund, search, error mapping).
+  stripe-sandbox-test:
+    profiles: ["sandbox"]
+    build:
+      context: .
+      dockerfile: infra/docker/service.Dockerfile
+      target: test
+    image: uber-clone/services-test:local
+    init: true
+    command: ["node", "--test", "--test-concurrency=1", "tests/integration/stripe/*.test.ts"]
+    secrets: [stripe_secret_key]
+    environment:
+      STRIPE_SECRET_KEY_FILE: /run/secrets/stripe_secret_key
+    networks: [egress]
+    restart: "no"
+    logging: *logging
+
 networks:
   data: {}
   egress: {}
@@ -576,6 +697,12 @@ secrets:
     environment: RIDE_DATABASE_URL
   pricing_database_url:
     environment: PRICING_DATABASE_URL
+  payment_database_url:
+    environment: PAYMENT_DATABASE_URL
+  stripe_secret_key:
+    environment: STRIPE_SECRET_KEY
+  stripe_webhook_secret:
+    environment: STRIPE_WEBHOOK_SECRET
   google_routes_api_key:
     environment: GOOGLE_ROUTES_API_KEY
   internal_token_private_jwk:

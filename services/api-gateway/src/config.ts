@@ -45,6 +45,7 @@ export function loadGatewayConfig(env: Env): GatewayConfig {
       driver: originFromEnv(env, "DRIVER_URL"),
       ride: originFromEnv(env, "RIDE_URL"),
       "routing-pricing": originFromEnv(env, "ROUTING_PRICING_URL"),
+      payment: originFromEnv(env, "PAYMENT_URL"),
     },
     redis: {
       host: env.REDIS_HOST?.trim() || "redis",

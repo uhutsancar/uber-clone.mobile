@@ -1,7 +1,8 @@
-// Adds the Faz 3 local-development secrets that are missing from the ignored
+// Adds the Faz 3-4 local-development secrets that are missing from the ignored
 // root .env, without printing any value:
 //   - INTERNAL_TOKEN_PRIVATE_JWK / INTERNAL_TOKEN_PUBLIC_JWK (Ed25519, gateway -> services)
-//   - IDENTITY_DATABASE_URL / DRIVER_DATABASE_URL / RIDE_DATABASE_URL / PRICING_DATABASE_URL
+//   - IDENTITY_DATABASE_URL / DRIVER_DATABASE_URL / RIDE_DATABASE_URL / PRICING_DATABASE_URL /
+//     PAYMENT_DATABASE_URL
 //     (own login per service, random password,
 //     same host and database as DATABASE_URL); then run `npm run db:logins`
 // Only generated secret values are written: no comments or empty placeholders
@@ -39,6 +40,7 @@ for (const [name, login] of [
   ["DRIVER_DATABASE_URL", "uber_driver_svc"],
   ["RIDE_DATABASE_URL", "uber_rides_svc"],
   ["PRICING_DATABASE_URL", "uber_pricing_svc"],
+  ["PAYMENT_DATABASE_URL", "uber_payments_svc"],
 ]) {
   if (!missing(name)) continue;
   if (missing("DATABASE_URL")) throw new Error("DATABASE_URL must be set first");

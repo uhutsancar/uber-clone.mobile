@@ -78,7 +78,7 @@ before(async () => {
     }),
     apps,
   );
-  rides = createRideService({ pool: db.pools.ride, pricing: createPricingClient({ origin: pricingUrl, timeoutMs: 3_000 }) });
+  rides = createRideService({ pool: db.pools.ride, pricing: createPricingClient({ origin: pricingUrl, timeoutMs: 3_000 }), dispatchAvailable: true });
   rideUrl = await listen(
     buildRideApp({ rides, verifyInternal: await createInternalTokenVerifier(publicJwk, "ride"), storeReady: async () => true, logLevel: "warn" }),
     apps,
@@ -86,7 +86,7 @@ before(async () => {
   gateway = await listen(
     buildGateway({
       config: {
-        upstreams: { identity: identityUrl, driver: "http://127.0.0.1:9", ride: rideUrl, "routing-pricing": pricingUrl },
+        upstreams: { identity: identityUrl, driver: "http://127.0.0.1:9", ride: rideUrl, "routing-pricing": pricingUrl, payment: "http://127.0.0.1:9" },
         limits: { perIpPerMinute: 10_000, perUserPerMinute: 10_000 },
         upstreamTimeoutMs: 5_000,
         logLevel: "warn",
@@ -199,7 +199,7 @@ test("booking: the quote is authoritative, one quote books one ride, Idempotency
   assert.equal((await book(token, rows[0].id)).body.code, "quote_expired");
 
   const events = await outbox("rides", first.body.rideId);
-  assert.deepEqual(events.map((event) => [event.event_type, event.version, event.partition_key]), [["RideRequested", 0, first.body.rideId]]);
+  assert.deepEqual(events.map((event) => [event.event_type, event.version, event.partition_key]), [["RideCreated", 0, first.body.rideId]]);
   assert.equal(events[0].payload.payload.amountMinor, q.amountMinor);
   assert.equal(JSON.stringify(events[0].payload).includes("Sultanahmet"), false, "no addresses on the bus");
 });
@@ -229,12 +229,24 @@ test("concurrent identical bookings create one ride; IDOR; cancel rules, version
   assert.equal(replay.headers.get("idempotent-replayed"), "true");
   assert.equal((await cancel(token, rideId)).body.version, 1, "cancelling a cancelled ride changes nothing");
 
-  assert.deepEqual((await outbox("rides", rideId)).map((event) => [event.event_type, event.version]), [["RideRequested", 0], ["RideCancelled", 1]]);
+  assert.deepEqual((await outbox("rides", rideId)).map((event) => [event.event_type, event.version]), [["RideCreated", 0], ["RideCancelled", 1]]);
   const history = await db.admin.query("SELECT version::int, from_state, to_state, actor_type, reason FROM rides.ride_state_history WHERE ride_id = $1 ORDER BY version", [rideId]);
   assert.deepEqual(history.rows.map((row) => [row.version, row.from_state, row.to_state, row.actor_type, row.reason]), [
     [0, null, "AWAITING_PAYMENT", "RIDER", null],
     [1, "AWAITING_PAYMENT", "CANCELLED", "RIDER", "changed plans"],
   ]);
+});
+
+test("without a dispatcher booking fails closed before any quote read or ride (no card hold for an unservable ride)", async () => {
+  const token = clerk.token("user_no_dispatch");
+  const q = (await quote(token)).body;
+  const closed = createRideService({ pool: db.pools.ride, pricing: createPricingClient({ origin: pricingUrl, timeoutMs: 3_000 }), dispatchAvailable: false });
+  await assert.rejects(
+    closed.create(await userId(token), { quoteId: q.quoteId, idempotencyKey: randomUUID(), delegatedToken: "unused", correlationId: "t" }),
+    { code: "dispatch_unavailable" },
+  );
+  const { rows } = await db.admin.query("SELECT count(*)::int AS n FROM rides.rides WHERE quote_id = $1", [q.quoteId]);
+  assert.equal(rows[0].n, 0);
 });
 
 test("ride history: keyset pagination, newest first, own rides only, validated cursor and limit", async () => {
@@ -267,8 +279,13 @@ test("dispatch commands: one active assignment per driver, fenced offers, and th
   const [riderA, riderB] = [clerk.token("user_dispatch_a"), clerk.token("user_dispatch_b")];
   const rideA = await newRide(riderA);
   const rideB = await newRide(riderB);
-  // Payment authorization (AWAITING_PAYMENT -> SEARCHING) arrives with Faz 4; a fixture stands in for it here.
-  await db.admin.query("UPDATE rides.rides SET state = 'SEARCHING', version = version + 1 WHERE id = ANY($1)", [[rideA, rideB]]);
+  // The payment saga (AWAITING_PAYMENT -> SEARCHING with an AUTHORIZED projection) is covered by the Faz 4
+  // payment tests; a fixture stands in for it here.
+  await db.admin.query(
+    `UPDATE rides.rides SET state = 'SEARCHING', version = version + 1,
+       payment_id = gen_random_uuid(), payment_state = 'AUTHORIZED', payment_version = 1 WHERE id = ANY($1)`,
+    [[rideA, rideB]],
+  );
   const [driver, driver2] = [randomUUID(), randomUUID()];
 
   const outcomes = await Promise.allSettled([rides.reserve(rideA, driver, "t"), rides.reserve(rideB, driver, "t")]);

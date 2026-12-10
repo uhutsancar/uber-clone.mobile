@@ -1,6 +1,8 @@
 import type { InternalQuote } from "@uber-clone/service-kit";
 import type pg from "pg";
 
+import type { PaymentState } from "@uber-clone/contracts";
+
 import type { ActorType, RideState } from "../domain/ride.ts";
 
 type Db = pg.Pool | pg.ClientBase;
@@ -23,12 +25,15 @@ export interface RideRecord {
   completedAt: Date | null;
   /** created_at in UTC with microseconds: the exact keyset position for history pagination. */
   position: string;
+  /** Projection of the payment service's state (payments.lifecycle.v1); null until the first payment event. */
+  payment: { id: string; state: PaymentState; version: number; authorizedUntil: Date | null } | null;
 }
 
 const COLUMNS = `id, rider_id, quote_id, state, version::text AS version, region_id, category,
   pickup_lat, pickup_lon, pickup_address, dropoff_lat, dropoff_lon, dropoff_address, assigned_driver_id,
   amount_minor::text AS amount_minor, currency, created_at, updated_at, completed_at,
-  to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS position`;
+  to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS position,
+  payment_id, payment_state, payment_version::text AS payment_version, payment_authorized_until`;
 
 const toRide = (row: Record<string, any>): RideRecord => ({
   id: row.id,
@@ -47,6 +52,9 @@ const toRide = (row: Record<string, any>): RideRecord => ({
   updatedAt: row.updated_at,
   completedAt: row.completed_at,
   position: row.position,
+  payment: row.payment_id
+    ? { id: row.payment_id, state: row.payment_state, version: Number(row.payment_version), authorizedUntil: row.payment_authorized_until }
+    : null,
 });
 
 /** `forUpdate` serialises every command on one ride (row lock, then version check). */
@@ -117,6 +125,37 @@ export async function transition(
     [rideId, to, assignedDriverId ?? null],
   );
   return toRide(rows[0]!);
+}
+
+/**
+ * Stores the payment projection only if the event is newer than the stored
+ * one (payment aggregate version), so a redelivered or reordered payment
+ * event never rolls the projection back. false = stale event.
+ */
+export async function updatePaymentProjection(
+  client: pg.ClientBase,
+  rideId: string,
+  payment: { id: string; state: PaymentState; version: number; authorizedUntil: string | null },
+): Promise<boolean> {
+  const { rowCount } = await client.query(
+    `UPDATE rides.rides
+     SET payment_id = $2, payment_state = $3, payment_version = $4, payment_authorized_until = $5, updated_at = now()
+     WHERE id = $1 AND (payment_version IS NULL OR payment_version < $4)`,
+    [rideId, payment.id, payment.state, payment.version, payment.authorizedUntil],
+  );
+  return rowCount === 1;
+}
+
+/** Rides still waiting for their payment after the window, locked for the sweeper (other replicas skip them). */
+export async function lockUnpaidRides(client: pg.ClientBase, windowSeconds: number, limit: number): Promise<RideRecord[]> {
+  const { rows } = await client.query(
+    `SELECT ${COLUMNS} FROM rides.rides
+     WHERE state = 'AWAITING_PAYMENT' AND created_at < now() - make_interval(secs => $1)
+     ORDER BY created_at LIMIT $2
+     FOR UPDATE SKIP LOCKED`,
+    [windowSeconds, limit],
+  );
+  return rows.map(toRide);
 }
 
 export async function appendHistory(

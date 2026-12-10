@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 
+import { PaymentEventPayloadSchema, RIDES_TOPIC, type EventEnvelope } from "@uber-clone/contracts";
 import { appendOutboxEvent, withTransaction } from "@uber-clone/db";
+import { PermanentEventError } from "@uber-clone/kafka";
 import type pg from "pg";
 
-import { decideTransition, type ActorType, type RideCommand, type TransitionDecision } from "../domain/ride.ts";
+import { RULES, decideTransition, paymentAllowsStart, type ActorType, type RideCommand, type TransitionDecision } from "../domain/ride.ts";
 import { PricingUnavailableError, type PricingClient } from "../infrastructure/pricing-client.ts";
 import * as rides from "../infrastructure/ride-repository.ts";
 import type { RideRecord } from "../infrastructure/ride-repository.ts";
@@ -24,7 +26,9 @@ export type RideFailureCode =
   | "driver_unavailable"
   | "offer_not_current"
   | "offer_expired"
-  | "invalid_cursor";
+  | "invalid_cursor"
+  | "dispatch_unavailable"
+  | "payment_not_authorized";
 
 /** An expected rejection. Thrown inside a transaction it also rolls the transaction back. */
 export class RideFailure extends Error {
@@ -41,7 +45,6 @@ interface Actor {
   id?: string;
 }
 
-const TOPIC = "rides.lifecycle.v1";
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 function uniqueViolation(error: unknown): RideFailure | null {
@@ -57,8 +60,26 @@ function decided(decision: TransitionDecision): asserts decision is Exclude<Tran
   if (decision.kind === "rejected") throw new RideFailure(decision.reason);
 }
 
-export function createRideService(deps: { pool: pg.Pool; pricing: PricingClient; offerTtlSeconds?: number }) {
+export interface RideServiceDeps {
+  pool: pg.Pool;
+  pricing: PricingClient;
+  /**
+   * Whether a booked ride can reach a driver. Without a dispatcher (before
+   * Faz 5) booking answers 503 dispatch_unavailable, so no card hold is ever
+   * started for a ride nobody can serve (docs/spec/04 session limits). Only an
+   * explicit Sandbox smoke or test profile sets it.
+   */
+  dispatchAvailable: boolean;
+  offerTtlSeconds?: number;
+  now?: () => Date;
+}
+
+/** Pre-trip states that a failed or cancelled payment cancels. */
+const CANCELLABLE_BY_PAYMENT = new Set(RULES.CANCEL.from);
+
+export function createRideService(deps: RideServiceDeps) {
   const offerTtlSeconds = deps.offerTtlSeconds ?? 20;
+  const now = deps.now ?? (() => new Date());
 
   async function emit(client: pg.ClientBase, ride: RideRecord, eventType: string, payload: Record<string, unknown>, correlationId: string) {
     // Only ids and states on the bus: no addresses, coordinates or free text.
@@ -67,7 +88,7 @@ export function createRideService(deps: { pool: pg.Pool; pricing: PricingClient;
       aggregateType: "ride",
       aggregateId: ride.id,
       aggregateVersion: ride.version,
-      topic: TOPIC,
+      topic: RIDES_TOPIC,
       partitionKey: ride.id,
       producer: "ride-service",
       correlationId,
@@ -117,7 +138,7 @@ export function createRideService(deps: { pool: pg.Pool; pricing: PricingClient;
   return {
     /**
      * Rider books a quote (POST /v1/rides). The quote is read outside the
-     * transaction; then key, ride, history and RideRequested commit together.
+     * transaction; then key, ride, history and RideCreated commit together.
      * One quote books one ride; a rider has at most one live ride; the same
      * Idempotency-Key returns the same ride.
      */
@@ -126,6 +147,7 @@ export function createRideService(deps: { pool: pg.Pool; pricing: PricingClient;
       const requestHash = hash({ quoteId: input.quoteId });
       const stored = await rides.findIdempotency(deps.pool, riderId, operation, input.idempotencyKey);
       if (stored) return replay(deps.pool, stored, requestHash);
+      if (!deps.dispatchAvailable) throw new RideFailure("dispatch_unavailable");
 
       let quote;
       try {
@@ -151,7 +173,7 @@ export function createRideService(deps: { pool: pg.Pool; pricing: PricingClient;
         await emit(
           client,
           ride,
-          "RideRequested",
+          "RideCreated",
           { riderId, quoteId: ride.quoteId, category: ride.category, amountMinor: ride.amountMinor, currency: ride.currency },
           input.correlationId,
         );
@@ -280,8 +302,9 @@ export function createRideService(deps: { pool: pg.Pool; pricing: PricingClient;
 
     /**
      * Assigned driver moves the trip forward. START keeps the assignment (now
-     * IN_PROGRESS); COMPLETE releases it. Payment authorization checks on START
-     * belong to the payment phase (Faz 4).
+     * IN_PROGRESS) and needs a valid, not soon expiring payment authorization
+     * in the ride's projection; COMPLETE releases the assignment, and its
+     * RideCompleted event is what the payment service captures on.
      */
     async advance(
       rideId: string,
@@ -296,13 +319,81 @@ export function createRideService(deps: { pool: pg.Pool; pricing: PricingClient;
         const decision = decideTransition(ride, command, "DRIVER", expectedVersion);
         decided(decision);
         if (decision.kind === "unchanged") return ride;
+        if (command === "START" && !paymentAllowsStart({ state: ride.payment?.state ?? null, authorizedUntil: ride.payment?.authorizedUntil ?? null }, now())) {
+          throw new RideFailure("payment_not_authorized");
+        }
         const updated = await record(client, ride, decision, { type: "DRIVER", id: driverId }, correlationId, { payload: { driverId } });
         if (command === "START") await rides.updateAssignment(client, ride.id, "IN_PROGRESS", updated.version);
         if (command === "COMPLETE") await rides.releaseAssignment(client, ride.id);
         return updated;
       });
     },
+
+    /**
+     * Ride side of the payment saga, inside the inbox transaction of
+     * payments.lifecycle.v1. The projection only moves forward (payment
+     * version); an authorization starts the search (RideRequested); a failed
+     * or cancelled payment cancels a ride that has not started. Payment
+     * events never change a started or completed trip.
+     */
+    async applyPaymentEvent(client: pg.PoolClient, event: EventEnvelope) {
+      if (event.producer !== "payment-service") throw new PermanentEventError("unexpected_producer");
+      const parsed = PaymentEventPayloadSchema.safeParse(event.payload);
+      if (!parsed.success || parsed.data.paymentId !== event.aggregateId) throw new PermanentEventError("invalid_payload");
+      const payment = parsed.data;
+      const ride = await rides.findRide(client, payment.rideId, true);
+      if (!ride) throw new PermanentEventError("unknown_ride");
+      if (ride.payment && ride.payment.id !== payment.paymentId) throw new PermanentEventError("payment_mismatch");
+      if (event.eventType === "PaymentAuthorized" && (payment.amountMinor !== ride.amountMinor || payment.currency !== ride.currency)) {
+        throw new PermanentEventError("amount_mismatch");
+      }
+      const fresh = await rides.updatePaymentProjection(client, ride.id, {
+        id: payment.paymentId,
+        state: payment.state,
+        version: event.aggregateVersion,
+        authorizedUntil: payment.authorizedUntil,
+      });
+      if (!fresh) return;
+      const actor: Actor = { type: "SYSTEM" };
+      if (event.eventType === "PaymentAuthorized") {
+        const decision = decideTransition(ride, "PAYMENT_AUTHORIZED", "SYSTEM");
+        if (decision.kind === "apply") {
+          await record(client, ride, decision, actor, event.correlationId, {
+            payload: { riderId: ride.riderId, category: ride.category, regionId: ride.regionId },
+          });
+        }
+      } else if ((event.eventType === "PaymentFailed" || event.eventType === "PaymentCancelled") && CANCELLABLE_BY_PAYMENT.has(ride.state)) {
+        const decision = decideTransition(ride, "CANCEL", "SYSTEM");
+        if (decision.kind === "apply") {
+          const reason = event.eventType === "PaymentFailed" ? "payment_failed" : "payment_cancelled";
+          await record(client, ride, decision, actor, event.correlationId, { reason, payload: { reason } });
+          await rides.releaseAssignment(client, ride.id);
+          await rides.cancelPendingOffers(client, ride.id);
+        }
+      }
+    },
+
+    /**
+     * Cancels rides whose payment was not authorized within the window, so an
+     * abandoned PaymentSheet never leaves a ride (or, through the saga, an
+     * intent) open. Returns how many rides were cancelled.
+     */
+    async expireUnpaid(windowSeconds: number, limit = 50): Promise<number> {
+      return withTransaction(deps.pool, async (client) => {
+        const unpaid = await rides.lockUnpaidRides(client, windowSeconds, limit);
+        for (const ride of unpaid) {
+          const decision = decideTransition(ride, "CANCEL", "SYSTEM");
+          if (decision.kind !== "apply") continue;
+          await record(client, ride, decision, { type: "SYSTEM" }, `payment-window:${ride.id}`, {
+            reason: "payment_window_expired",
+            payload: { reason: "payment_window_expired" },
+          });
+        }
+        return unpaid.length;
+      });
+    },
   };
 }
+
 
 export type RideService = ReturnType<typeof createRideService>;

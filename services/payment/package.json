@@ -1,0 +1,30 @@
+{
+  "name": "@uber-clone/payment",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Payment service: Stripe test-mode manual-capture PaymentIntents per ride, durable provider operations, signed webhook inbox, reconciliation and a double-entry ledger. Owns the payments schema.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "operator": "node src/cli.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test \"test/*.test.ts\""
+  },
+  "dependencies": {
+    "@uber-clone/contracts": "*",
+    "@uber-clone/db": "*",
+    "@uber-clone/kafka": "*",
+    "@uber-clone/service-kit": "*",
+    "fastify": "^5.12.8",
+    "stripe": "^23.3.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "~24.2.1",
+    "@types/pg": "^8.23.1",
+    "typescript": "~6.0.3"
+  }
+}

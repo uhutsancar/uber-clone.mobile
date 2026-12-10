@@ -4,6 +4,10 @@ import {
   DriverAvailabilityCommandSchema,
   DriverProfileSchema,
   MeSchema,
+  PaymentPreparingSchema,
+  PaymentSessionRequestSchema,
+  PaymentSessionSchema,
+  PaymentStatusSchema,
   QuoteRequestSchema,
   QuoteSchema,
   RideDetailsSchema,
@@ -27,6 +31,10 @@ export interface GatewayRoute {
   response: z.ZodType;
   /** Success status (default 200). */
   status?: 200 | 201;
+  /** A 202 answer the route may give instead (work still in progress; retry after Retry-After). */
+  accepted?: z.ZodType;
+  /** Request body limit in bytes when it differs from the gateway default (64 KiB). */
+  bodyLimit?: number;
   /** Client headers passed upstream; everything else (incl. any X-User-Id) is dropped. */
   forwardHeaders?: readonly string[];
   /** A second token for one downstream call the upstream makes for this user (x-delegated-token). */
@@ -130,5 +138,34 @@ export const ROUTES: readonly GatewayRoute[] = [
     summary: "The caller's ride history, newest first (keyset cursor, limit <= 50).",
     query: RideHistoryQuerySchema,
     response: RideHistoryPageSchema,
+  },
+  {
+    method: "POST",
+    path: "/v1/rides/:rideId/payment-session",
+    upstream: "payment",
+    auth: "user",
+    summary:
+      "PaymentSheet parameters for an own ride: the ride's single manual-capture PaymentIntent (same one on every retry). 202 while it is being created.",
+    request: PaymentSessionRequestSchema,
+    response: PaymentSessionSchema,
+    accepted: PaymentPreparingSchema,
+  },
+  {
+    method: "GET",
+    path: "/v1/rides/:rideId/payment-status",
+    upstream: "payment",
+    auth: "user",
+    summary: "Server-owned payment state of an own ride (authorization is a hold; money moves only at capture).",
+    response: PaymentStatusSchema,
+  },
+  {
+    method: "POST",
+    path: "/v1/webhooks/stripe",
+    upstream: "payment",
+    auth: "webhook",
+    summary: "Stripe events (raw body, Stripe-Signature verified by the payment service; 2xx only after durable storage).",
+    response: z.object({ received: z.literal(true) }),
+    forwardHeaders: ["stripe-signature"],
+    bodyLimit: 256 * 1024,
   },
 ];

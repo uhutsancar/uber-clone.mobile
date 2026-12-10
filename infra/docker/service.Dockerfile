@@ -20,6 +20,7 @@ COPY services/identity/package.json services/identity/
 COPY services/driver/package.json services/driver/
 COPY services/routing-pricing/package.json services/routing-pricing/
 COPY services/ride/package.json services/ride/
+COPY services/payment/package.json services/payment/
 COPY tools/infra-smoke/package.json tools/infra-smoke/
 COPY tests/integration/package.json tests/integration/
 
@@ -28,7 +29,7 @@ ARG WORKSPACE
 RUN test -n "$WORKSPACE" \
  && npm ci --workspace "$WORKSPACE" --include-workspace-root=false --omit=dev --no-audit --no-fund \
  && mkdir -p services/api-gateway/node_modules services/identity/node_modules services/driver/node_modules \
-             services/routing-pricing/node_modules services/ride/node_modules
+             services/routing-pricing/node_modules services/ride/node_modules services/payment/node_modules
 
 FROM ${NODE_IMAGE} AS runtime
 ARG SERVICE_DIR
@@ -63,4 +64,4 @@ COPY packages/kafka/tsconfig.json packages/kafka/
 COPY services services
 COPY tests/integration tests/integration
 USER node
-CMD ["sh", "-c", "set -e; for p in packages/service-kit packages/kafka services/api-gateway services/identity services/driver services/routing-pricing services/ride tests/integration; do npx tsc --noEmit -p $p/tsconfig.json; echo \"typecheck ok: $p\"; done; node --test --test-concurrency=1 'packages/service-kit/test/*.test.ts' 'services/*/test/*.test.ts' 'tests/integration/test/*.test.ts'"]
+CMD ["sh", "-c", "set -e; for p in packages/service-kit packages/kafka services/api-gateway services/identity services/driver services/routing-pricing services/ride services/payment tests/integration; do npx tsc --noEmit -p $p/tsconfig.json; echo \"typecheck ok: $p\"; done; node --test --test-concurrency=1 'packages/service-kit/test/*.test.ts' 'services/*/test/*.test.ts' 'tests/integration/test/*.test.ts'"]

@@ -146,8 +146,8 @@ before(async () => {
   );
 
   deps = {
-    // ride and routing-pricing are covered by core-3b; here they point at a closed port.
-    config: { upstreams: { identity: identityUrl, driver: driverUrl, ride: "http://127.0.0.1:9", "routing-pricing": "http://127.0.0.1:9" }, limits: { perIpPerMinute: 10_000, perUserPerMinute: 10_000 }, upstreamTimeoutMs: 3_000, logLevel: "warn" },
+    // ride, routing-pricing and payment are covered by their own suites; here they point at a closed port.
+    config: { upstreams: { identity: identityUrl, driver: driverUrl, ride: "http://127.0.0.1:9", "routing-pricing": "http://127.0.0.1:9", payment: "http://127.0.0.1:9" }, limits: { perIpPerMinute: 10_000, perUserPerMinute: 10_000 }, upstreamTimeoutMs: 3_000, logLevel: "warn" },
     verifyClerk: createClerkVerifier({ jwtKey: clerkKeys.publicKey.export({ type: "spki", format: "pem" }).toString(), issuer: ISSUER }),
     rateLimit: createRedisRateLimiter(redis),
     resolveUser: createUserResolver({ identityOrigin: identityUrl, sign: signInternal, timeoutMs: 3_000 }),
