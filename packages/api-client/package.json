@@ -1,0 +1,15 @@
+{
+  "name": "@uber-clone/api-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@uber-clone/contracts": "*",
+    "zod": "^4.0.0"
+  }
+}
