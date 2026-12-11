@@ -1,13 +1,22 @@
-import { PaymentSessionRequestSchema, PaymentSessionSchema, PaymentStatusSchema } from "@uber-clone/contracts";
+import {
+  CardSetupSchema,
+  PaymentMethodIdSchema,
+  PaymentSessionRequestSchema,
+  PaymentSessionSchema,
+  PaymentStatusSchema,
+  SavedCardListSchema,
+} from "@uber-clone/contracts";
 import { HttpError, createServiceApp, parseBody, requireUser, type InternalTokenVerifier } from "@uber-clone/service-kit";
 import { z } from "zod";
 
+import type { CardService } from "../application/cards.ts";
 import { PaymentFailure, type PaymentService } from "../application/payments.ts";
 import type { WebhookIngest } from "../application/webhooks.ts";
 import { WebhookSignatureError } from "../domain/provider.ts";
 
 export interface PaymentAppDeps {
   payments: PaymentService;
+  cards: CardService;
   /** null while no Stripe webhook secret is configured: the webhook route fails closed with 503. */
   ingestWebhook: WebhookIngest | null;
   verifyInternal: InternalTokenVerifier;
@@ -29,6 +38,11 @@ function rideIdOf(params: { rideId: string }) {
   return params.rideId;
 }
 
+function cardIdOf(params: { paymentMethodId: string }) {
+  if (!PaymentMethodIdSchema.safeParse(params.paymentMethodId).success) throw new HttpError(404, "card_not_found", "Card not found");
+  return params.paymentMethodId;
+}
+
 async function run<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();
@@ -36,6 +50,7 @@ async function run<T>(work: () => Promise<T>): Promise<T> {
     if (error instanceof PaymentFailure && error.code === "provider_unavailable") {
       throw new HttpError(503, "payment_provider_unavailable", "Payments are temporarily unavailable", { headers: { "retry-after": "30" } });
     }
+    if (error instanceof PaymentFailure && error.code === "card_not_found") throw new HttpError(404, "card_not_found", "Card not found");
     throw error;
   }
 }
@@ -70,6 +85,39 @@ export function buildPaymentApp(deps: PaymentAppDeps) {
     if (!status) throw new HttpError(404, "payment_not_found", "Payment not found");
     reply.header("cache-control", "no-store");
     return PaymentStatusSchema.parse(status);
+  });
+
+  /** GET /v1/payment-methods: the caller's saved cards (display fields only), default first. */
+  app.get("/v1/payment-methods", async (request, reply) => {
+    const { userId } = await requireUser(request, deps.verifyInternal);
+    const cards = await run(() => deps.cards.list(userId));
+    reply.header("cache-control", "no-store");
+    return SavedCardListSchema.parse(cards);
+  });
+
+  /** POST /v1/payment-methods/setup: a SetupIntent client secret for PaymentSheet in setup mode. */
+  app.post("/v1/payment-methods/setup", async (request, reply) => {
+    const { userId } = await requireUser(request, deps.verifyInternal);
+    parseBody(z.strictObject({}), request.body ?? {});
+    const setup = await run(() => deps.cards.setup(userId));
+    reply.header("cache-control", "no-store");
+    return CardSetupSchema.parse(setup);
+  });
+
+  /** POST /v1/payment-methods/:paymentMethodId/detach: removes an own card (404 for anyone else's). */
+  app.post<{ Params: { paymentMethodId: string } }>("/v1/payment-methods/:paymentMethodId/detach", async (request) => {
+    const { userId } = await requireUser(request, deps.verifyInternal);
+    const cardId = cardIdOf(request.params);
+    parseBody(z.strictObject({}), request.body ?? {});
+    return SavedCardListSchema.parse(await run(() => deps.cards.remove(userId, cardId)));
+  });
+
+  /** POST /v1/payment-methods/:paymentMethodId/default: makes an own card the default. */
+  app.post<{ Params: { paymentMethodId: string } }>("/v1/payment-methods/:paymentMethodId/default", async (request) => {
+    const { userId } = await requireUser(request, deps.verifyInternal);
+    const cardId = cardIdOf(request.params);
+    parseBody(z.strictObject({}), request.body ?? {});
+    return SavedCardListSchema.parse(await run(() => deps.cards.setDefault(userId, cardId)));
   });
 
   // Stripe signs the exact bytes: this scope keeps the body as an unparsed Buffer.

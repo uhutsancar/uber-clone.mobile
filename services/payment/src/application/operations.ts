@@ -2,7 +2,7 @@ import { withTransaction } from "@uber-clone/db";
 import { backoffMs, describeError, type Logger } from "@uber-clone/kafka";
 import type pg from "pg";
 
-import { intentMismatch, operationKey, withinIdempotencyWindow } from "../domain/payment.ts";
+import { intentMismatch, withinIdempotencyWindow } from "../domain/payment.ts";
 import {
   ProviderError,
   type IntentRequest,
@@ -13,6 +13,7 @@ import {
 } from "../domain/provider.ts";
 import * as repo from "../infrastructure/payment-repository.ts";
 import type { OperationRecord, PaymentRecord } from "../infrastructure/payment-repository.ts";
+import { ensureCustomer as ensureStripeCustomer } from "./customers.ts";
 import { applyIntent, applyRefunds, refresh, type ChangeContext } from "./state.ts";
 
 export interface OperationWorkerOptions {
@@ -95,14 +96,7 @@ export function createOperationWorker(options: OperationWorkerOptions) {
     });
   }
 
-  /** One Stripe customer per user, created under its own stable key (or found again past the key window). */
-  async function ensureCustomer(userId: string): Promise<string> {
-    const row = await repo.beginCustomerAttempt(pool, userId, operationKey.customer(userId));
-    if (row.providerCustomerId) return row.providerCustomerId;
-    const found = withinIdempotencyWindow(row.firstAttemptedAt, now()) ? null : await provider.findCustomer(userId);
-    const customer = found ?? (await provider.createCustomer(userId, row.idempotencyKey));
-    return repo.storeCustomerId(pool, userId, customer.id);
-  }
+  const ensureCustomer = (userId: string) => ensureStripeCustomer(pool, provider, userId, now);
 
   async function authorize(operation: OperationRecord, payment: PaymentRecord) {
     if (payment.providerIntentId || payment.state === "FAILED" || payment.state === "CANCELLED") {

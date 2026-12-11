@@ -196,6 +196,47 @@ export const PaymentStatusSchema = z.object({
   updatedAt: z.iso.datetime(),
 });
 
+/** A Stripe PaymentMethod id; route parameter of the saved-card routes. */
+export const PaymentMethodIdSchema = z.string().regex(/^pm_[A-Za-z0-9]{8,64}$/);
+
+/**
+ * A saved card as the rider sees it. Stripe holds the card; the service
+ * returns only brand, last four and expiry, never a number or fingerprint.
+ */
+export const SavedCardSchema = z.object({
+  id: PaymentMethodIdSchema,
+  brand: z.string().min(1).max(32),
+  last4: z.string().regex(/^\d{4}$/),
+  expMonth: z.number().int().min(1).max(12),
+  expYear: z.number().int().min(2000).max(2100),
+  isDefault: z.boolean(),
+});
+
+/** GET /v1/payment-methods: the rider's saved cards, default first. */
+export const SavedCardListSchema = z.object({ items: z.array(SavedCardSchema) });
+
+/** 200 of POST /v1/payment-methods/setup: a SetupIntent for PaymentSheet in setup mode. */
+export const CardSetupSchema = z.object({ setupIntentClientSecret: z.string().min(1) });
+
+/** Query of GET /v1/me/ride-stats: months back from the current one, in the rider's time zone. */
+export const RideStatsQuerySchema = z.strictObject({
+  months: z.coerce.number().int().min(1).max(12).default(6),
+  tz: z.string().regex(/^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+){0,2}$/).max(64).default("UTC"),
+});
+
+/** GET /v1/me/ride-stats: one row per month, oldest first, including empty months. */
+export const RideStatsSchema = z.object({
+  months: z.array(
+    z.object({
+      month: z.string().regex(/^\d{4}-\d{2}$/),
+      trips: z.number().int().nonnegative(),
+      completed: z.number().int().nonnegative(),
+      /** Captured (charged) amounts per currency. */
+      spent: z.array(z.object({ currency: CurrencySchema, amountMinor: AmountMinorSchema })),
+    }),
+  ),
+});
+
 /** Outbox/Kafka event envelope (docs/spec/03 §9.2). */
 export const EventEnvelopeSchema = z.object({
   eventId: z.uuid(),
@@ -229,3 +270,7 @@ export type RideHistoryPage = z.infer<typeof RideHistoryPageSchema>;
 export type PaymentState = z.infer<typeof PaymentStateSchema>;
 export type PaymentSession = z.infer<typeof PaymentSessionSchema>;
 export type PaymentStatus = z.infer<typeof PaymentStatusSchema>;
+export type SavedCard = z.infer<typeof SavedCardSchema>;
+export type SavedCardList = z.infer<typeof SavedCardListSchema>;
+export type CardSetup = z.infer<typeof CardSetupSchema>;
+export type RideStats = z.infer<typeof RideStatsSchema>;

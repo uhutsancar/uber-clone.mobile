@@ -7,6 +7,7 @@ import {
   OfferResponseSchema,
   RideDetailsSchema,
   RideHistoryQuerySchema,
+  RideStatsQuerySchema,
 } from "@uber-clone/contracts";
 import {
   DELEGATED_TOKEN_HEADER,
@@ -58,6 +59,7 @@ const FAILURES: Record<RideFailureCode, [number, string]> = {
   forbidden: [403, "Not allowed"],
   idempotency_key_reused: [422, "This Idempotency-Key was used for a different request"],
   invalid_cursor: [422, "The cursor is invalid"],
+  invalid_time_zone: [422, "The time zone is not recognized"],
   pricing_unavailable: [503, "Pricing is temporarily unavailable"],
   dispatch_unavailable: [503, "No drivers can be dispatched right now; you have not been charged"],
   payment_not_authorized: [409, "The ride's payment is not authorized"],
@@ -165,6 +167,13 @@ export function buildRideApp(deps: RideAppDeps) {
     );
     if (result.replayed) reply.header("idempotent-replayed", "true");
     return toDetails(result.ride);
+  });
+
+  app.get("/v1/me/ride-stats", async (request, reply) => {
+    const { userId } = await requireUser(request, deps.verifyInternal);
+    const query = parseBody(RideStatsQuerySchema, request.query ?? {});
+    reply.header("cache-control", "no-store");
+    return run(() => deps.rides.stats(userId, query.months, query.tz));
   });
 
   app.get("/v1/me/rides", async (request) => {

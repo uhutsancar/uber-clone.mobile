@@ -1,11 +1,14 @@
 import { Stack } from "expo-router";
 
+import { useTheme } from "@/lib/theme";
+
 const Layout = () => {
+  const { c } = useTheme();
   return (
-    <Stack>
-      <Stack.Screen name="welcome" options={{ headerShown: false }} />
-      <Stack.Screen name="sign-up" options={{ headerShown: false }} />
-      <Stack.Screen name="sign-in" options={{ headerShown: false }} />
+    <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: c.bg } }}>
+      <Stack.Screen name="welcome" />
+      <Stack.Screen name="sign-up" />
+      <Stack.Screen name="sign-in" />
     </Stack>
   );
 };

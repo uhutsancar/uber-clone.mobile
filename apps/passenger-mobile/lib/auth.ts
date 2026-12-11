@@ -68,3 +68,9 @@ export const googleOAuth = async (startOAuthFlow: any) => {
     };
   }
 };
+
+export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+/** Clerk's own message for the first error, else our fallback. */
+export const clerkMessage = (error: any, fallback: string): string =>
+  error?.errors?.[0]?.longMessage || error?.errors?.[0]?.message || fallback;

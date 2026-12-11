@@ -37,7 +37,7 @@
     "db:logins": "docker compose run --rm --build db-logins",
     "test:db": "docker compose --profile test run --rm --build db-test && docker compose --profile test rm -sf test-postgres",
     "test:services": "node infra/scripts/test-services.mjs",
-    "core:up": "docker compose --profile core up -d --build ride payment marketplace && docker compose --profile core up -d --build --wait api-gateway identity driver routing-pricing realtime",
+    "core:up": "node infra/scripts/core-up.mjs",
     "core:logs": "docker compose --profile core logs --tail 100 api-gateway identity driver marketplace realtime",
     "dev:passenger": "npm run infra:up && npm run mobile:start",
     "test:kafka-restart": "node infra/scripts/kafka-restart-test.mjs",

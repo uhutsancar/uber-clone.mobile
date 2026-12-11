@@ -1,20 +1,20 @@
 {
   "expo": {
-    "name": "uber-clone.mobile",
+    "name": "Ryde",
     "slug": "uber-clone-mobile",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/images/icon.png",
+    "icon": "./assets/images/brand/ryde-icon.png",
     "scheme": "uberclonemobile",
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true
     },
     "android": {
-      "softwareKeyboardLayoutMode": "pan",
+      "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
-        "foregroundImage": "./assets/images/adaptive-icon.png",
-        "backgroundColor": "#ffffff"
+        "foregroundImage": "./assets/images/brand/ryde-adaptive-icon.png",
+        "backgroundColor": "#0F1115"
       }
     },
     "web": {
@@ -27,9 +27,14 @@
       [
         "expo-splash-screen",
         {
-          "image": "./assets/images/splash.png",
+          "image": "./assets/images/brand/ryde-splash.png",
+          "imageWidth": 96,
           "resizeMode": "contain",
-          "backgroundColor": "#2f80ed"
+          "backgroundColor": "#F6F6F3",
+          "dark": {
+            "image": "./assets/images/brand/ryde-splash-dark.png",
+            "backgroundColor": "#0B0D10"
+          }
         }
       ],
       "expo-font",
@@ -45,6 +50,7 @@
     ],
     "experiments": {
       "typedRoutes": true
-    }
+    },
+    "backgroundColor": "#F6F6F3"
   }
 }

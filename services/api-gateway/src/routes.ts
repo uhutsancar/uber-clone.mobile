@@ -24,6 +24,10 @@ import {
   RideDetailsSchema,
   RideHistoryPageSchema,
   RideHistoryQuerySchema,
+  CardSetupSchema,
+  RideStatsQuerySchema,
+  RideStatsSchema,
+  SavedCardListSchema,
 } from "@uber-clone/contracts";
 import type { InternalScope, ServiceAudience } from "@uber-clone/service-kit";
 import { z } from "zod";
@@ -35,6 +39,8 @@ export interface GatewayRoute {
   method: "GET" | "POST";
   /** `:name` segments are UUIDs; anything else is a 404 before any upstream call. */
   path: string;
+  /** Path parameters that are not UUIDs (e.g. Stripe ids): checked against this pattern and passed upstream unchanged. */
+  params?: Record<string, RegExp>;
   /** "gateway": answered by the gateway itself (realtime ticket). */
   upstream: HttpUpstream | "gateway";
   /** user: Clerk session + active local user. webhook: no JWT; the owner service verifies the provider signature. */
@@ -63,6 +69,9 @@ export interface GatewayRoute {
  * so the published list is exactly what runs. Future rows of the spec's route
  * table are added with their owner service, never as placeholders.
  */
+/** Stripe PaymentMethod ids (PaymentMethodIdSchema), for path validation before any upstream call. */
+const PAYMENT_METHOD_ID = /^pm_[A-Za-z0-9]{8,64}$/;
+
 export const ROUTES: readonly GatewayRoute[] = [
   {
     method: "GET",
@@ -256,6 +265,52 @@ export const ROUTES: readonly GatewayRoute[] = [
     auth: "user",
     summary: "Server-owned payment state of an own ride (authorization is a hold; money moves only at capture).",
     response: PaymentStatusSchema,
+  },
+  {
+    method: "GET",
+    path: "/v1/payment-methods",
+    upstream: "payment",
+    auth: "user",
+    summary: "The caller's saved cards (brand, last four, expiry; Stripe holds the card), default first.",
+    response: SavedCardListSchema,
+  },
+  {
+    method: "POST",
+    path: "/v1/payment-methods/setup",
+    upstream: "payment",
+    auth: "user",
+    summary: "A SetupIntent client secret to save a card with PaymentSheet (setup mode); the card attaches to the caller's customer.",
+    request: z.strictObject({}),
+    response: CardSetupSchema,
+  },
+  {
+    method: "POST",
+    path: "/v1/payment-methods/:paymentMethodId/detach",
+    params: { paymentMethodId: PAYMENT_METHOD_ID },
+    upstream: "payment",
+    auth: "user",
+    summary: "Remove an own saved card (404 for a card of another customer); answers the remaining cards.",
+    request: z.strictObject({}),
+    response: SavedCardListSchema,
+  },
+  {
+    method: "POST",
+    path: "/v1/payment-methods/:paymentMethodId/default",
+    params: { paymentMethodId: PAYMENT_METHOD_ID },
+    upstream: "payment",
+    auth: "user",
+    summary: "Make an own saved card the default for new bookings; answers the updated cards.",
+    request: z.strictObject({}),
+    response: SavedCardListSchema,
+  },
+  {
+    method: "GET",
+    path: "/v1/me/ride-stats",
+    upstream: "ride",
+    auth: "user",
+    summary: "The caller's trips and charged amounts per month (1-12 months, in the given IANA time zone).",
+    query: RideStatsQuerySchema,
+    response: RideStatsSchema,
   },
   {
     method: "POST",

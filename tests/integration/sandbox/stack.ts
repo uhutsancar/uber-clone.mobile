@@ -72,6 +72,7 @@ import { defineScripts } from "../../../services/marketplace/src/location/script
 import { buildMarketplaceApp } from "../../../services/marketplace/src/presentation/http.ts";
 import { createPaymentJobs } from "../../../services/payment/src/application/jobs.ts";
 import { createOperationWorker } from "../../../services/payment/src/application/operations.ts";
+import { createCardService } from "../../../services/payment/src/application/cards.ts";
 import { createPaymentService } from "../../../services/payment/src/application/payments.ts";
 import { RIDE_EVENTS_ACCEPTED, handleRideEvent } from "../../../services/payment/src/application/saga.ts";
 import { createWebhookIngest, createWebhookWorker } from "../../../services/payment/src/application/webhooks.ts";
@@ -203,6 +204,7 @@ const paymentJobs = createPaymentJobs({
 const paymentUrl = await listen(
   buildPaymentApp({
     payments,
+    cards: createCardService({ pool: db.pools.payment, provider }),
     ingestWebhook: createWebhookIngest({ pool: db.pools.payment, provider }),
     verifyInternal: await verifier("payment"),
     storeReady: async () => true,

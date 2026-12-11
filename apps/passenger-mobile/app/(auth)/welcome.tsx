@@ -1,96 +1,176 @@
+import { LinearGradient } from "expo-linear-gradient";
 import { router } from "expo-router";
-import { useRef, useState } from "react";
-import {
-  Image,
-  Text,
-  TouchableOpacity,
-  useWindowDimensions,
-  View,
-} from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
-import Swiper from "react-native-swiper";
+import { Image, Pressable, StatusBar, useWindowDimensions, View } from "react-native";
+import Animated, {
+  interpolate,
+  type SharedValue,
+  useAnimatedScrollHandler,
+  useAnimatedStyle,
+  useSharedValue,
+} from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import CustomButton from "@/components/CustomButton";
-import { onboarding } from "@/constants";
+import Logo from "@/components/brand/Logo";
+import Button from "@/components/ui/Button";
+import Text from "@/components/ui/Text";
+import { images } from "@/constants";
+import { useT } from "@/lib/i18n";
+import { maxContentWidth, radius } from "@/lib/theme";
+import { usePreferences } from "@/store/preferences";
+
+const photos = [images.onboardingArrive, images.onboardingRelax, images.onboardingNight];
+
+const Dot = ({ index, progress }: { index: number; progress: SharedValue<number> }) => {
+  const style = useAnimatedStyle(() => ({
+    opacity: interpolate(Math.abs(progress.value - index), [0, 1], [1, 0.35], "clamp"),
+  }));
+  return <Animated.View style={[{ width: 24, height: 4, borderRadius: 2, backgroundColor: "#FFFFFF" }, style]} />;
+};
+
+const LanguageToggle = () => {
+  const language = usePreferences((state) => state.language);
+  const setLanguage = usePreferences((state) => state.setLanguage);
+  const t = useT();
+  return (
+    <View
+      accessibilityRole="radiogroup"
+      accessibilityLabel={t.onboarding.language}
+      style={{ flexDirection: "row", padding: 3, borderRadius: radius.pill, backgroundColor: "rgba(255,255,255,0.16)" }}
+    >
+      {(["tr", "en"] as const).map((code) => {
+        const selected = code === language;
+        return (
+          <Pressable
+            key={code}
+            onPress={() => setLanguage(code)}
+            accessibilityRole="radio"
+            accessibilityState={{ checked: selected }}
+            accessibilityLabel={code === "tr" ? "Türkçe" : "English"}
+            style={{
+              minWidth: 44,
+              minHeight: 36,
+              paddingHorizontal: 12,
+              borderRadius: radius.pill,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: selected ? "#FFFFFF" : "transparent",
+            }}
+          >
+            <Text variant="label" style={{ color: selected ? "#0F1115" : "#FFFFFF" }}>
+              {code.toUpperCase()}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+};
 
 const Welcome = () => {
-  const swiperRef = useRef<Swiper>(null);
-  const [activeIndex, setActiveIndex] = useState(0);
+  const t = useT();
+  const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
-  const isLastSlide = activeIndex === onboarding.length - 1;
-  const imageHeight = Math.min(
-    320,
-    Math.max(180, Math.min(width * 0.72, height * 0.36)),
-  );
-  const compact = width < 360 || height < 680;
+  const progress = useSharedValue(0);
+  const compact = height < 700;
+
+  const onScroll = useAnimatedScrollHandler((event) => {
+    progress.value = event.contentOffset.x / Math.max(1, width);
+  });
+
+  // The fixed actions at the bottom; slide text sits above them.
+  const actionsHeight = 54 * 2 + 12 + Math.max(insets.bottom, 20) + 20;
 
   return (
-    <SafeAreaView className="flex-1 bg-white">
-      <TouchableOpacity
-        onPress={() => router.replace("/(auth)/sign-up")}
-        className="min-h-[48px] w-full items-end justify-center px-5"
-        accessibilityRole="button"
-        accessibilityLabel="Skip onboarding"
-      >
-        <Text className="text-md text-black font-JakartaBold">Skip</Text>
-      </TouchableOpacity>
-
-      <Swiper
-        ref={swiperRef}
-        loop={false}
-        showsButtons={false}
-        paginationStyle={{ bottom: compact ? 2 : 8 }}
-        dot={
-          <View className="mx-1 h-[4px] w-[28px] rounded-full bg-[#E2E8F0]" />
-        }
-        activeDot={
-          <View className="mx-1 h-[4px] w-[28px] rounded-full bg-[#0286FF]" />
-        }
-        onIndexChanged={setActiveIndex}
-      >
-        {onboarding.map((item) => (
-          <View
-            key={item.id}
-            className="h-full w-full items-center justify-center self-center px-5 pb-8"
-            style={{ maxWidth: 720 }}
-          >
-            <Image
-              source={item.image}
-              style={{ width: "100%", height: imageHeight }}
-              resizeMode="contain"
+    <View style={{ flex: 1, backgroundColor: "#0B0D10" }}>
+      <StatusBar barStyle="light-content" />
+      <Animated.FlatList
+        data={t.onboarding.slides}
+        keyExtractor={(_, index) => String(index)}
+        horizontal
+        pagingEnabled
+        bounces={false}
+        showsHorizontalScrollIndicator={false}
+        onScroll={onScroll}
+        scrollEventThrottle={16}
+        renderItem={({ item, index }) => (
+          <View style={{ width, height }}>
+            <Image source={photos[index]} style={{ position: "absolute", width, height }} resizeMode="cover" accessibilityIgnoresInvertColors />
+            <LinearGradient
+              colors={["rgba(11,13,16,0.55)", "rgba(11,13,16,0)", "rgba(11,13,16,0.35)", "rgba(11,13,16,0.94)"]}
+              locations={[0, 0.22, 0.48, 0.78]}
+              style={{ position: "absolute", width, height }}
             />
-            <Text
-              className={`mt-5 text-center font-JakartaBold text-black ${
-                compact ? "text-2xl" : "text-3xl"
-              }`}
+            <View
+              style={{
+                position: "absolute",
+                left: 0,
+                right: 0,
+                bottom: actionsHeight + 36,
+                paddingHorizontal: 24,
+                width: "100%",
+                maxWidth: maxContentWidth + 48,
+                alignSelf: "center",
+              }}
             >
-              {item.title}
-            </Text>
-            <Text
-              className={`mt-3 max-w-[560px] text-center text-[#858585] font-JakartaSemiBold ${
-                compact ? "text-sm" : "text-base"
-              }`}
-            >
-              {item.description}
-            </Text>
+              <Text variant="display" style={{ color: "#FFFFFF", fontSize: compact ? 28 : 34, lineHeight: compact ? 34 : 40 }} accessibilityRole="header">
+                {item.title}
+              </Text>
+              <Text variant="body" style={{ color: "rgba(255,255,255,0.82)", marginTop: 12, maxWidth: 420 }}>
+                {item.body}
+              </Text>
+            </View>
           </View>
-        ))}
-      </Swiper>
+        )}
+      />
 
       <View
-        className="w-full self-center px-5 pb-3 pt-4"
-        style={{ maxWidth: 560 }}
+        pointerEvents="box-none"
+        style={{
+          position: "absolute",
+          top: insets.top + 12,
+          left: 24,
+          right: 24,
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+        }}
       >
-        <CustomButton
-          title={isLastSlide ? "Get Started" : "Next"}
-          onPress={() =>
-            isLastSlide
-              ? router.replace("/(auth)/sign-up")
-              : swiperRef.current?.scrollBy(1)
-          }
+        <Logo size={34} inverse />
+        <LanguageToggle />
+      </View>
+
+      <View
+        style={{
+          position: "absolute",
+          left: 0,
+          right: 0,
+          bottom: 0,
+          paddingHorizontal: 24,
+          paddingBottom: Math.max(insets.bottom, 20),
+          width: "100%",
+          maxWidth: maxContentWidth + 48,
+          alignSelf: "center",
+        }}
+      >
+        <View style={{ flexDirection: "row", gap: 6, marginBottom: 20 }} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+          {photos.map((_, index) => (
+            <Dot key={index} index={index} progress={progress} />
+          ))}
+        </View>
+        <Button
+          title={t.onboarding.createAccount}
+          onPress={() => router.push("/(auth)/sign-up")}
+          haptic
+          colors={{ bg: "#FFFFFF", fg: "#0F1115" }}
+        />
+        <Button
+          title={t.onboarding.signIn}
+          onPress={() => router.push("/(auth)/sign-in")}
+          colors={{ bg: "transparent", fg: "#FFFFFF", border: "rgba(255,255,255,0.36)" }}
+          style={{ marginTop: 12 }}
         />
       </View>
-    </SafeAreaView>
+    </View>
   );
 };
 

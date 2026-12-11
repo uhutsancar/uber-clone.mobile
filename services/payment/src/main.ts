@@ -5,6 +5,7 @@ import { createInternalTokenVerifier, intFromEnv, requireSecret, startService } 
 
 import { createPaymentJobs } from "./application/jobs.ts";
 import { createOperationWorker } from "./application/operations.ts";
+import { createCardService } from "./application/cards.ts";
 import { createPaymentService } from "./application/payments.ts";
 import { RIDE_EVENTS_ACCEPTED, handleRideEvent } from "./application/saga.ts";
 import { createWebhookIngest, createWebhookWorker } from "./application/webhooks.ts";
@@ -39,6 +40,7 @@ const log: Logger = {
 const payments = createPaymentService({ pool, provider, log });
 const app = buildPaymentApp({
   payments,
+  cards: createCardService({ pool, provider }),
   ingestWebhook: provider && stripe.webhookSecret ? createWebhookIngest({ pool, provider }) : null,
   verifyInternal: await createInternalTokenVerifier(requireSecret(env, "INTERNAL_TOKEN_PUBLIC_JWK"), "payment"),
   storeReady,

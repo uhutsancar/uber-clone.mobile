@@ -24,6 +24,7 @@ import { createUserResolver } from "../../../services/api-gateway/src/user-resol
 import { createUserService } from "../../../services/identity/src/application/users.ts";
 import { buildIdentityApp } from "../../../services/identity/src/presentation/http.ts";
 import { createOperationWorker, type OperationWorker } from "../../../services/payment/src/application/operations.ts";
+import { createCardService } from "../../../services/payment/src/application/cards.ts";
 import { createPaymentService, type PaymentService } from "../../../services/payment/src/application/payments.ts";
 import { RIDE_EVENTS_ACCEPTED, handleRideEvent } from "../../../services/payment/src/application/saga.ts";
 import { createWebhookIngest, createWebhookWorker, type WebhookWorker } from "../../../services/payment/src/application/webhooks.ts";
@@ -109,6 +110,7 @@ before(async () => {
   const paymentUrl = await listen(
     buildPaymentApp({
       payments,
+      cards: createCardService({ pool: db.pools.payment, provider: fake.provider }),
       ingestWebhook: createWebhookIngest({ pool: db.pools.payment, provider: fake.provider }),
       verifyInternal: await createInternalTokenVerifier(publicJwk, "payment"),
       storeReady: async () => true,
@@ -634,6 +636,7 @@ test("4B: provider unreachable, database down, Kafka outage: no charge without a
   await assert.rejects(createOperationWorker({ pool: deadPool, provider: fake.provider, log: log.log }).runDue(10));
   const deadApp = buildPaymentApp({
     payments: createPaymentService({ pool: deadPool, provider: fake.provider, log: log.log }),
+    cards: createCardService({ pool: deadPool, provider: fake.provider }),
     ingestWebhook: createWebhookIngest({ pool: deadPool, provider: fake.provider }),
     verifyInternal: await createInternalTokenVerifier(JSON.stringify(internalKeys.publicKey.export({ format: "jwk" })), "payment"),
     storeReady: async () => true,
@@ -750,4 +753,78 @@ test("gateway: payment routes in OpenAPI with the 202 answer; the webhook route 
   assert.ok(doc.paths["/v1/rides/{rideId}/payment-status"].get);
   assert.deepEqual(doc.paths["/v1/webhooks/stripe"].post.security, []);
   assert.equal((await call(gateway, `/v1/rides/${randomUUID()}/payment-session`, { method: "POST", json: {} })).status, 401);
+});
+
+test("cards: owner-only list/setup/default/detach; listing creates no customer; display fields only; provider down is 503", async () => {
+  const token = clerk.token("user_cards_owner");
+  const me = (await call(gateway, "/v1/me", { token })).body;
+  const customersBefore = fake.created.customers;
+
+  const empty = await call(gateway, "/v1/payment-methods", { token });
+  assert.equal(empty.status, 200);
+  assert.deepEqual(empty.body.items, []);
+  assert.equal(fake.created.customers, customersBefore, "listing never creates a Stripe customer");
+
+  const setup = await call(gateway, "/v1/payment-methods/setup", { method: "POST", token, json: {} });
+  assert.equal(setup.status, 200);
+  assert.match(setup.body.setupIntentClientSecret, /^seti_/);
+  const customerId = fake.customerOf(me.id);
+  assert.ok(customerId, "setup creates the user's one customer");
+  const visa = fake.attachCard(customerId, { last4: "4242" });
+  const mastercard = fake.attachCard(customerId, { brand: "mastercard", last4: "4444" });
+
+  const listed = await call(gateway, "/v1/payment-methods", { token });
+  assert.equal(listed.status, 200);
+  assert.deepEqual(listed.body.items.map((card: { last4: string }) => card.last4), ["4444", "4242"], "newest first");
+  assert.equal(JSON.stringify(listed.body).includes("cus_"), false, "no customer id in public responses");
+
+  const made = await call(gateway, `/v1/payment-methods/${visa}/default`, { method: "POST", token, json: {} });
+  assert.equal(made.status, 200);
+  assert.deepEqual(
+    made.body.items.map((card: { id: string; isDefault: boolean }) => [card.id, card.isDefault]),
+    [[visa, true], [mastercard, false]],
+    "the default card comes first",
+  );
+
+  const stranger = clerk.token("user_cards_stranger");
+  for (const action of ["detach", "default"]) {
+    const foreign = await call(gateway, `/v1/payment-methods/${visa}/${action}`, { method: "POST", token: stranger, json: {} });
+    assert.equal(foreign.status, 404, `someone else's card is not found (${action})`);
+  }
+  assert.equal((await call(gateway, "/v1/payment-methods/not-a-card/detach", { method: "POST", token, json: {} })).status, 404);
+  assert.equal((await call(gateway, `/v1/payment-methods/${visa}/detach`, { method: "POST", token, json: { customer: "cus_x" } })).status, 422);
+
+  const removed = await call(gateway, `/v1/payment-methods/${visa}/detach`, { method: "POST", token, json: {} });
+  assert.equal(removed.status, 200);
+  assert.deepEqual(removed.body.items.map((card: { id: string }) => card.id), [mastercard]);
+
+  fake.setDown(true);
+  try {
+    assert.equal((await call(gateway, "/v1/payment-methods", { token })).status, 503);
+    assert.equal((await call(gateway, "/v1/payment-methods/setup", { method: "POST", token, json: {} })).status, 503);
+  } finally {
+    fake.setDown(false);
+  }
+});
+
+test("ride stats: months in the rider's time zone, empty months included, owner-only counts, invalid input rejected", async () => {
+  const { token } = await bookWithIntent("user_stats_owner");
+  const thisMonth = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Istanbul", year: "numeric", month: "2-digit" }).format(new Date());
+
+  const stats = await call(gateway, "/v1/me/ride-stats?months=6&tz=Europe/Istanbul", { token });
+  assert.equal(stats.status, 200);
+  assert.equal(stats.body.months.length, 6);
+  const last = stats.body.months.at(-1);
+  assert.equal(last.month, thisMonth.slice(0, 7));
+  assert.equal(last.trips, 1);
+  assert.equal(last.completed, 0);
+  assert.deepEqual(last.spent, [], "nothing is charged before capture");
+  assert.ok(stats.body.months.slice(0, 5).every((month: { trips: number }) => month.trips === 0));
+
+  const stranger = await call(gateway, "/v1/me/ride-stats?months=3", { token: clerk.token("user_stats_stranger") });
+  assert.equal(stranger.status, 200);
+  assert.ok(stranger.body.months.every((month: { trips: number }) => month.trips === 0), "another rider's trips are never counted");
+
+  assert.equal((await call(gateway, "/v1/me/ride-stats?months=13", { token })).status, 422);
+  assert.equal((await call(gateway, "/v1/me/ride-stats?tz=Mars/Olympus_Mons", { token })).status, 422);
 });

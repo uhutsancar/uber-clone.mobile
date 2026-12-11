@@ -113,6 +113,52 @@ export async function listForRider(
   return rows.map(toRide);
 }
 
+export interface MonthStats {
+  month: string;
+  trips: number;
+  completed: number;
+  spent: { currency: string; amountMinor: number }[];
+}
+
+/**
+ * Trips per calendar month in the rider's time zone, oldest first, with empty
+ * months included, and the charged (captured) amount per currency. An unknown
+ * time zone is a Postgres 22023 error, which the caller reports as invalid input.
+ */
+export async function monthlyStats(db: Db, riderId: string, months: number, timeZone: string): Promise<MonthStats[]> {
+  const window = `WITH bounds AS (SELECT date_trunc('month', now() AT TIME ZONE $3) AS last),
+       months AS (SELECT generate_series((SELECT last FROM bounds) - make_interval(months => $2::int - 1), (SELECT last FROM bounds), interval '1 month') AS month),
+       since AS (SELECT (min(month) AT TIME ZONE $3) AS at FROM months)`;
+  const counts = await db.query<{ month: string; trips: number; completed: number }>(
+    `${window}
+     SELECT to_char(m.month, 'YYYY-MM') AS month,
+            count(r.id)::int AS trips,
+            (count(r.id) FILTER (WHERE r.state = 'COMPLETED'))::int AS completed
+       FROM months m
+       LEFT JOIN rides.rides r
+         ON r.rider_id = $1 AND r.created_at >= (SELECT at FROM since)
+        AND date_trunc('month', r.created_at AT TIME ZONE $3) = m.month
+      GROUP BY m.month ORDER BY m.month`,
+    [riderId, months, timeZone],
+  );
+  const spent = await db.query<{ month: string; currency: string; amount: string }>(
+    `${window}
+     SELECT to_char(date_trunc('month', created_at AT TIME ZONE $3), 'YYYY-MM') AS month, currency, sum(amount_minor)::text AS amount
+       FROM rides.rides
+      WHERE rider_id = $1 AND payment_state = 'CAPTURED' AND created_at >= (SELECT at FROM since)
+      GROUP BY 1, 2`,
+    [riderId, months, timeZone],
+  );
+  return counts.rows.map((row) => ({
+    month: row.month,
+    trips: row.trips,
+    completed: row.completed,
+    spent: spent.rows
+      .filter((item) => item.month === row.month)
+      .map((item) => ({ currency: item.currency.trim(), amountMinor: Number(item.amount) })),
+  }));
+}
+
 export async function transition(
   client: pg.ClientBase,
   rideId: string,

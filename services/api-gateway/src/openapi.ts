@@ -8,7 +8,8 @@ const json = (schema: z.ZodType) => ({ "application/json": { schema: z.toJSONSch
 function parameters(route: GatewayRoute) {
   const list: Record<string, unknown>[] = [];
   for (const [, name] of route.path.matchAll(/:([A-Za-z]+)/g)) {
-    list.push({ name, in: "path", required: true, schema: { type: "string", format: "uuid" } });
+    const pattern = route.params?.[name];
+    list.push({ name, in: "path", required: true, schema: pattern ? { type: "string", pattern: pattern.source } : { type: "string", format: "uuid" } });
   }
   if (route.query) {
     const properties = (z.toJSONSchema(route.query, { io: "input" }) as { properties?: Record<string, unknown> }).properties ?? {};

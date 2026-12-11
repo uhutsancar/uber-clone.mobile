@@ -28,6 +28,7 @@ export type RideFailureCode =
   | "offer_not_current"
   | "offer_expired"
   | "invalid_cursor"
+  | "invalid_time_zone"
   | "dispatch_unavailable"
   | "payment_not_authorized"
   | "stale_fencing_token";
@@ -251,6 +252,16 @@ export function createRideService(deps: RideServiceDeps) {
         await rides.completeIdempotency(client, riderId, operation, input.idempotencyKey, 200, ride.id);
         return { ride: result, replayed: false };
       });
+    },
+
+    /** GET /v1/me/ride-stats: trips and charged amounts per month in the rider's time zone. */
+    async stats(riderId: string, months: number, timeZone: string) {
+      try {
+        return { months: await rides.monthlyStats(deps.pool, riderId, months, timeZone) };
+      } catch (error) {
+        if ((error as { code?: string }).code === "22023") throw new RideFailure("invalid_time_zone");
+        throw error;
+      }
     },
 
     /** GET /v1/me/rides: newest first, keyset pagination over (created_at, id). */

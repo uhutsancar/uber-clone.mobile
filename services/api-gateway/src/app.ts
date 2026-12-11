@@ -29,11 +29,16 @@ export interface GatewayDeps {
 const RESPONSE_HEADERS = ["content-type", "retry-after", "cache-control", "idempotent-replayed"];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Fixed upstream path from the route template; parameters must be UUIDs. Only the route's declared query keys pass. */
+/** Fixed upstream path from the route template; parameters must be UUIDs (or the route's own pattern). Only the route's declared query keys pass. */
 function upstreamPath(route: GatewayRoute, request: FastifyRequest): string {
   const params = request.params as Record<string, string>;
   const path = route.path.replace(/:([A-Za-z]+)/g, (_match, name: string) => {
     const value = params[name] ?? "";
+    const pattern = route.params?.[name];
+    if (pattern) {
+      if (!pattern.test(value)) throw new HttpError(404, "not_found", "Not found");
+      return value;
+    }
     if (!UUID.test(value)) throw new HttpError(404, "not_found", "Not found");
     return value.toLowerCase();
   });

@@ -1,195 +1,174 @@
-import { useAuth, useUser } from "@clerk/clerk-expo";
-import * as Location from "expo-location";
+import { useUser } from "@clerk/clerk-expo";
 import { router } from "expo-router";
-import { useEffect } from "react";
-import {
-  ActivityIndicator,
-  FlatList,
-  Image,
-  Text,
-  TouchableOpacity,
-  useWindowDimensions,
-  View,
-} from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { useState } from "react";
+import { Linking, useWindowDimensions, View } from "react-native";
+import Animated, { FadeInDown } from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import GoogleTextInput from "@/components/GoogleTextInput";
 import Map from "@/components/Map";
-import RideCard from "@/components/RideCard";
-import { icons, images } from "@/constants";
-import { queryClient, TERMINAL_RIDE_STATES, useMyRides } from "@/lib/api";
-import { RIDE_STATE_COPY } from "@/lib/ride-status";
+import Button from "@/components/ui/Button";
+import Icon from "@/components/ui/Icon";
+import ListRow from "@/components/ui/ListRow";
+import PressableScale from "@/components/ui/PressableScale";
+import Skeleton from "@/components/ui/Skeleton";
+import Text from "@/components/ui/Text";
+import { TERMINAL_RIDE_STATES, useMyRides } from "@/lib/api";
+import { useT } from "@/lib/i18n";
+import { useCurrentLocation } from "@/lib/location";
+import { maxContentWidth, radius, useTheme } from "@/lib/theme";
+import { partOfDay, recentDestinations, splitAddress } from "@/lib/utils";
 import { useLocationStore } from "@/store";
 
 const Home = () => {
   const { user } = useUser();
-  const { signOut } = useAuth();
-  const { width } = useWindowDimensions();
-  const { setUserLocation, setDestinationLocation } = useLocationStore();
-  const mapHeight = Math.min(360, Math.max(240, width * 0.7));
+  const { c, elevation } = useTheme();
+  const t = useT();
+  const insets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
+  const [panelHeight, setPanelHeight] = useState(0);
+  const setDestinationLocation = useLocationStore((state) => state.setDestinationLocation);
+  const locationDenied = useLocationStore((state) => state.locationDenied);
 
-  const {
-    data: ridePages,
-    isLoading: loading,
-    isError: ridesUnavailable,
-  } = useMyRides(5);
-  const recentRides = ridePages?.pages[0]?.items;
+  useCurrentLocation(t.search.currentLocation);
+
+  const rides = useMyRides(10);
+  const items = rides.data?.pages[0]?.items;
   // Newest first: an unfinished ride is always the first one.
-  const activeRide = recentRides?.find((ride) => !TERMINAL_RIDE_STATES.has(ride.state));
+  const activeRide = items?.find((ride) => !TERMINAL_RIDE_STATES.has(ride.state));
+  const recents = recentDestinations(items, height < 720 ? 2 : 3);
 
-  useEffect(() => {
-    let isMounted = true;
-
-    const loadCurrentLocation = async () => {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-
-      if (status !== "granted" || !isMounted) return;
-
-      const location = await Location.getCurrentPositionAsync({});
-      const { latitude, longitude } = location.coords;
-      const addresses = await Location.reverseGeocodeAsync({
-        latitude,
-        longitude,
-      });
-      const currentAddress = addresses[0];
-      const address =
-        [currentAddress?.name, currentAddress?.region]
-          .filter(Boolean)
-          .join(", ") || "Current location";
-
-      if (isMounted) {
-        setUserLocation({ latitude, longitude, address });
-      }
-    };
-
-    loadCurrentLocation().catch((error) =>
-      console.error("Location error:", error),
-    );
-
-    return () => {
-      isMounted = false;
-    };
-  }, [setUserLocation]);
-
-  const handleSignOut = async () => {
-    await signOut();
-    // Nothing of this account stays in memory (the socket closes with the session).
-    queryClient.clear();
-    router.replace("/(auth)/sign-in");
-  };
-
-  const handleDestinationPress = (location: {
-    latitude: number;
-    longitude: number;
-    address: string;
-  }) => {
-    setDestinationLocation(location);
-    router.push("/(root)/find-ride");
+  const wide = width >= 700;
+  const goTo = (place: { latitude: number; longitude: number; address: string }) => {
+    setDestinationLocation(place);
+    router.push("/(root)/confirm-ride");
   };
 
   return (
-    <SafeAreaView
-      className="flex-1 bg-general-500"
-      edges={["top", "left", "right"]}
-    >
-      <FlatList
-        data={recentRides}
-        renderItem={({ item }) => <RideCard ride={item} />}
-        keyExtractor={(item) => item.rideId}
-        keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="on-drag"
-        removeClippedSubviews={false}
-        contentContainerStyle={{
-          alignSelf: "center",
-          maxWidth: 900,
-          paddingBottom: 24,
-          paddingHorizontal: 20,
-          width: "100%",
-        }}
-        ListEmptyComponent={() => (
-          <View className="items-center justify-center py-6">
-            {!loading ? (
-              <>
-                <Image
-                  source={images.noResult}
-                  className="h-40 w-40"
-                  accessibilityLabel="No recent rides found"
-                  resizeMode="contain"
-                />
-                <Text className="text-sm">
-                  {ridesUnavailable
-                    ? "Ride history is temporarily unavailable"
-                    : "No recent rides found"}
-                </Text>
-              </>
-            ) : (
-              <ActivityIndicator size="small" color="#000" />
-            )}
-          </View>
-        )}
-        ListHeaderComponent={
-          <>
-            <View className="my-5 flex-row items-center">
-              <Text
-                className="mr-3 flex-1 text-2xl font-JakartaExtraBold"
-                numberOfLines={2}
-              >
-                Welcome {user?.firstName || ""} 👋
-              </Text>
-              <TouchableOpacity
-                onPress={handleSignOut}
-                className="h-11 w-11 items-center justify-center rounded-full bg-white"
-                accessibilityRole="button"
-                accessibilityLabel="Sign out"
-                hitSlop={6}
-              >
-                <Image source={icons.out} className="h-4 w-4" />
-              </TouchableOpacity>
-            </View>
+    <View style={{ flex: 1, backgroundColor: c.bg }}>
+      {/* Home shows where the rider is; a past destination only appears once a new trip is set up. */}
+      <Map dropoff={null} bottomInset={panelHeight} topInset={insets.top} />
 
-            {activeRide ? (
-              <TouchableOpacity
-                onPress={() =>
-                  router.push({ pathname: "/(root)/ride/[rideId]", params: { rideId: activeRide.rideId } })
-                }
-                className="mb-4 min-h-[56px] flex-row items-center justify-between rounded-2xl bg-primary-500 px-5 py-3"
+      <View
+        onLayout={(event) => setPanelHeight(event.nativeEvent.layout.height + (wide ? 16 : 0))}
+        style={[
+          {
+            position: "absolute",
+            bottom: wide ? 16 : 0,
+            left: wide ? 16 : 0,
+            right: wide ? undefined : 0,
+            width: wide ? Math.min(420, width - 32) : undefined,
+            backgroundColor: c.surface,
+            borderTopLeftRadius: radius.xl,
+            borderTopRightRadius: radius.xl,
+            borderBottomLeftRadius: wide ? radius.xl : 0,
+            borderBottomRightRadius: wide ? radius.xl : 0,
+            paddingTop: 20,
+            paddingBottom: 16,
+          },
+          elevation(2),
+        ]}
+      >
+        <View style={{ width: "100%", maxWidth: maxContentWidth, alignSelf: "center", paddingHorizontal: 20 }}>
+          <Text variant="headline" numberOfLines={1} accessibilityRole="header">
+            {t.home.greeting(partOfDay(), user?.firstName ?? undefined)}
+          </Text>
+
+          {activeRide ? (
+            <Animated.View entering={FadeInDown.duration(260)}>
+              <PressableScale
+                onPress={() => router.push({ pathname: "/(root)/ride/[rideId]", params: { rideId: activeRide.rideId } })}
                 accessibilityRole="button"
-                accessibilityLabel={`Current ride: ${RIDE_STATE_COPY[activeRide.state].label}. Track ride`}
+                accessibilityLabel={`${t.home.currentRide}: ${t.ride.states[activeRide.state].label}. ${t.home.track}`}
+                style={{
+                  marginTop: 14,
+                  minHeight: 64,
+                  borderRadius: radius.md,
+                  backgroundColor: c.brandSoft,
+                  paddingHorizontal: 16,
+                  paddingVertical: 12,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 12,
+                }}
               >
-                <View className="mr-3 flex-1">
-                  <Text className="text-sm text-white font-JakartaMedium">Current ride</Text>
-                  <Text className="text-lg text-white font-JakartaBold" numberOfLines={1}>
-                    {RIDE_STATE_COPY[activeRide.state].label}
+                <Icon name="car-sport" size={22} color={c.brand} />
+                <View style={{ flex: 1 }}>
+                  <Text variant="caption" tone="brand">
+                    {t.home.currentRide}
+                  </Text>
+                  <Text variant="bodyStrong" numberOfLines={1}>
+                    {t.ride.states[activeRide.state].label}
                   </Text>
                 </View>
-                <Text className="text-md text-white font-JakartaSemiBold">Track</Text>
-              </TouchableOpacity>
-            ) : null}
+                <Text variant="label" tone="brand">
+                  {t.home.track}
+                </Text>
+                <Icon name="chevron-forward" size={18} color={c.brand} />
+              </PressableScale>
+            </Animated.View>
+          ) : null}
 
-            <GoogleTextInput
-              icon={icons.search}
-              containerStyle="bg-white shadow-md shadow-neutral-300"
-              handlePress={handleDestinationPress}
-              zIndex={10}
-            />
-
-            <Text className="mb-3 mt-5 text-xl font-JakartaBold">
-              Your current location
+          <PressableScale
+            onPress={() => router.push("/(root)/find-ride")}
+            haptic
+            accessibilityRole="search"
+            accessibilityLabel={t.home.whereTo}
+            style={{
+              marginTop: 14,
+              minHeight: 56,
+              borderRadius: radius.md,
+              backgroundColor: c.sunken,
+              paddingHorizontal: 16,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 12,
+            }}
+          >
+            <Icon name="search" size={22} />
+            <Text variant="bodyStrong" style={{ flex: 1 }} numberOfLines={1}>
+              {t.home.whereTo}
             </Text>
-            <View
-              className="w-full overflow-hidden rounded-2xl bg-transparent"
-              style={{ height: mapHeight }}
-            >
-              <Map />
+          </PressableScale>
+
+          {locationDenied ? (
+            <View style={{ marginTop: 14, borderRadius: radius.md, backgroundColor: c.warningSoft, padding: 14 }}>
+              <Text variant="bodyStrong">{t.home.locationOff}</Text>
+              <Text variant="caption" tone="muted" style={{ marginTop: 4 }}>
+                {t.home.locationOffBody}
+              </Text>
+              <Button title={t.home.openSettings} variant="secondary" size="md" inline onPress={() => void Linking.openSettings()} style={{ marginTop: 12 }} />
             </View>
+          ) : null}
+        </View>
 
-            <Text className="mb-3 mt-5 text-xl font-JakartaBold">
-              Recent Rides
+        <View style={{ width: "100%", maxWidth: maxContentWidth, alignSelf: "center", marginTop: 12 }}>
+          {rides.isLoading ? (
+            <View style={{ paddingHorizontal: 20, gap: 14, paddingVertical: 8 }}>
+              <Skeleton height={14} width="60%" />
+              <Skeleton height={14} width="80%" />
+            </View>
+          ) : recents.length > 0 ? (
+            recents.map((place, index) => {
+              const { title, subtitle } = splitAddress(place.address);
+              return (
+                <ListRow
+                  key={`${place.latitude},${place.longitude}`}
+                  icon="time-outline"
+                  title={title}
+                  subtitle={subtitle}
+                  onPress={() => goTo(place)}
+                  divider={index < recents.length - 1}
+                />
+              );
+            })
+          ) : !rides.isError ? (
+            <Text variant="caption" tone="muted" style={{ paddingHorizontal: 20, paddingVertical: 6 }}>
+              {t.home.recentEmpty}
             </Text>
-          </>
-        }
-      />
-    </SafeAreaView>
+          ) : null}
+        </View>
+      </View>
+    </View>
   );
 };
 

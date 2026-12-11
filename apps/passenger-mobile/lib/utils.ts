@@ -1,34 +1,32 @@
-export function formatTime(minutes: number): string {
-    const formattedMinutes = +minutes?.toFixed(0) || 0;
+import type { RideDetails } from "@uber-clone/contracts";
 
-    if (formattedMinutes < 60) {
-        return `${minutes} min`;
-    } else {
-        const hours = Math.floor(formattedMinutes / 60);
-        const remainingMinutes = formattedMinutes % 60;
-        return `${hours}h ${remainingMinutes}m`;
-    }
-}
+/** "Taksim Meydanı, Beyoğlu/İstanbul, Türkiye" → title "Taksim Meydanı", subtitle "Beyoğlu/İstanbul, Türkiye". */
+export const splitAddress = (address: string | null | undefined, fallback = "") => {
+  const text = (address ?? "").trim();
+  if (!text) return { title: fallback, subtitle: "" };
+  const comma = text.indexOf(",");
+  if (comma === -1) return { title: text, subtitle: "" };
+  return { title: text.slice(0, comma).trim(), subtitle: text.slice(comma + 1).trim() };
+};
 
-export function formatDate(dateString: string): string {
-    const date = new Date(dateString);
-    const day = date.getDate();
-    const monthNames = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ];
-    const month = monthNames[date.getMonth()];
-    const year = date.getFullYear();
+export const placeLabel = (place: { lat: number; lon: number; address: string | null }) =>
+  place.address ?? `${place.lat.toFixed(5)}, ${place.lon.toFixed(5)}`;
 
-    return `${day < 10 ? "0" + day : day} ${month} ${year}`;
-}
+/** Distinct recent drop-offs, newest first (same place within ~100 m counts once). */
+export const recentDestinations = (rides: RideDetails[] | undefined, limit: number) => {
+  const seen = new Set<string>();
+  const places: { latitude: number; longitude: number; address: string }[] = [];
+  for (const ride of rides ?? []) {
+    const key = `${ride.dropoff.lat.toFixed(3)},${ride.dropoff.lon.toFixed(3)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    places.push({ latitude: ride.dropoff.lat, longitude: ride.dropoff.lon, address: placeLabel(ride.dropoff) });
+    if (places.length === limit) break;
+  }
+  return places;
+};
+
+export const partOfDay = (date = new Date()): "morning" | "afternoon" | "evening" => {
+  const hour = date.getHours();
+  return hour < 12 ? "morning" : hour < 18 ? "afternoon" : "evening";
+};

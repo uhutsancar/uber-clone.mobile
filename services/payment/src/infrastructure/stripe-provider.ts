@@ -1,6 +1,7 @@
 import Stripe from "stripe";
 
 import {
+  type CardSnapshot,
   ProviderError,
   WebhookSignatureError,
   type IntentRequest,
@@ -22,6 +23,19 @@ type StripeRefund = Awaited<ReturnType<Stripe["refunds"]["list"]>>["data"][numbe
 const INTENT_EXPAND = ["latest_charge"];
 
 const idOf = (value: string | { id: string } | null | undefined) => (typeof value === "string" ? value : (value?.id ?? null));
+
+/** Display fields of a card PaymentMethod; anything that is not a card is skipped. */
+function toCard(method: Stripe.PaymentMethod): CardSnapshot | null {
+  if (method.type !== "card" || !method.card) return null;
+  return {
+    id: method.id,
+    brand: method.card.brand,
+    last4: method.card.last4,
+    expMonth: method.card.exp_month,
+    expYear: method.card.exp_year,
+    customerId: idOf(method.customer as string | { id: string } | null),
+  };
+}
 
 function toIntent(intent: StripeIntent): IntentSnapshot {
   const charge = typeof intent.latest_charge === "object" ? intent.latest_charge : null;
@@ -114,6 +128,47 @@ export function createStripeProvider(options: { secretKey: string; webhookSecret
     async createCustomer(userId, idempotencyKey) {
       const customer = await call(() => stripe.customers.create({ metadata: { userId } }, { idempotencyKey }));
       return { id: customer.id };
+    },
+
+    async listCards(customerId) {
+      const [methods, customer] = await Promise.all([
+        call(() => stripe.customers.listPaymentMethods(customerId, { type: "card", limit: 20 })),
+        call(() => stripe.customers.retrieve(customerId)),
+      ]);
+      const preferred = "deleted" in customer && customer.deleted ? null : customer.invoice_settings?.default_payment_method;
+      return {
+        cards: methods.data.map(toCard).filter((card): card is CardSnapshot => card !== null),
+        defaultCardId: idOf((preferred ?? null) as string | { id: string } | null),
+      };
+    },
+
+    async retrieveCard(paymentMethodId) {
+      try {
+        return toCard(await stripe.paymentMethods.retrieve(paymentMethodId));
+      } catch (error) {
+        if (error instanceof Stripe.errors.StripeError && error.code === "resource_missing") return null;
+        throw providerError(error);
+      }
+    },
+
+    async createCardSetup(customerId, userId, idempotencyKey) {
+      const intent = await call(() =>
+        stripe.setupIntents.create(
+          // Cards only: the saved-card list, booking and the gateway contract are card-shaped.
+          { customer: customerId, usage: "on_session", allowed_payment_method_types: ["card"], metadata: { userId } },
+          { idempotencyKey },
+        ),
+      );
+      if (!intent.client_secret) throw new ProviderError("uncertain", null, "SetupIntent without a client secret");
+      return { clientSecret: intent.client_secret };
+    },
+
+    async detachCard(paymentMethodId) {
+      await call(() => stripe.paymentMethods.detach(paymentMethodId));
+    },
+
+    async setDefaultCard(customerId, paymentMethodId) {
+      await call(() => stripe.customers.update(customerId, { invoice_settings: { default_payment_method: paymentMethodId } }));
     },
 
     async findCustomer(userId) {

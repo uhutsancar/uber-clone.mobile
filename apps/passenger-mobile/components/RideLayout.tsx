@@ -1,109 +1,80 @@
-import BottomSheet, {
-  BottomSheetScrollView,
-  BottomSheetView,
-} from "@gorhom/bottom-sheet";
+import BottomSheet, { BottomSheetScrollView } from "@gorhom/bottom-sheet";
 import { router } from "expo-router";
-import React, { useRef } from "react";
-import { Image, Text, TouchableOpacity, View } from "react-native";
-import { GestureHandlerRootView } from "react-native-gesture-handler";
+import React, { useState } from "react";
+import { useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { icons } from "@/constants";
+import IconButton from "@/components/ui/IconButton";
+import { useT } from "@/lib/i18n";
+import { maxContentWidth, radius, useTheme } from "@/lib/theme";
 import { MapProps } from "@/types/type";
 
 import Map from "./Map";
 
+/** gorhom handle: 10 + 4 + 10 (padding and indicator). */
+const HANDLE_HEIGHT = 24;
+
+/**
+ * Full-screen map with a sheet sized to its content (capped), so the route is
+ * always framed in the part of the map the sheet leaves visible.
+ */
 const RideLayout = ({
-  title,
   children,
-  snapPoints,
-  index,
-  scrollable = false,
   map,
   onBack,
+  maxHeightRatio = 0.82,
 }: {
-  title: string;
   children: React.ReactNode;
-  snapPoints?: string[];
-  index?: number;
-  scrollable?: boolean;
   map?: MapProps;
   /** Defaults to going back one screen. */
   onBack?: () => void;
+  maxHeightRatio?: number;
 }) => {
-  const bottomSheetRef = useRef<BottomSheet>(null);
+  const { c, elevation } = useTheme();
+  const t = useT();
   const insets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
+  // Measured from the content: onChange does not fire when a dynamically sized sheet grows in place.
+  const [contentHeight, setContentHeight] = useState(0);
+  const maxSheet = height * maxHeightRatio;
+  const sheetHeight = contentHeight ? Math.min(contentHeight + HANDLE_HEIGHT, maxSheet) : 0;
+  const wide = width >= 700;
 
   return (
-    <GestureHandlerRootView style={{ flex: 1 }}>
-      <View className="flex-1 bg-white">
-        <View className="flex-1 bg-blue-500">
-          <View
-            className="absolute z-10 flex-row items-center px-5"
-            style={{ top: insets.top + 12 }}
-          >
-            <TouchableOpacity
-              onPress={onBack ?? (() => router.back())}
-              accessibilityRole="button"
-              accessibilityLabel="Go back"
-              hitSlop={8}
-            >
-              <View className="h-11 w-11 items-center justify-center rounded-full bg-white">
-                <Image
-                  source={icons.backArrow}
-                  resizeMode="contain"
-                  className="h-6 w-6"
-                />
-              </View>
-            </TouchableOpacity>
-            <Text
-              className="ml-4 flex-shrink text-xl font-JakartaSemiBold"
-              numberOfLines={1}
-            >
-              {title || "Go Back"}
-            </Text>
-          </View>
-          <Map {...map} />
-        </View>
+    <View style={{ flex: 1, backgroundColor: c.bg }}>
+      <Map {...map} bottomInset={sheetHeight} topInset={insets.top + 56} />
 
-        <BottomSheet
-          ref={bottomSheetRef}
-          snapPoints={snapPoints || ["40%", "70%"]}
-          index={index ?? 0}
-          enableDynamicSizing={false}
-          keyboardBehavior="interactive"
-          keyboardBlurBehavior="restore"
-          enableBlurKeyboardOnGesture
-          android_keyboardInputMode="adjustResize"
-          topInset={insets.top}
-        >
-          {scrollable ? (
-            <BottomSheetScrollView
-              keyboardShouldPersistTaps="handled"
-              keyboardDismissMode="interactive"
-              contentContainerStyle={{
-                paddingHorizontal: 20,
-                paddingTop: 12,
-                paddingBottom: insets.bottom + 24,
-              }}
-            >
-              {children}
-            </BottomSheetScrollView>
-          ) : (
-            <BottomSheetView
-              style={{
-                flex: 1,
-                paddingHorizontal: 20,
-                paddingTop: 12,
-                paddingBottom: insets.bottom + 16,
-              }}
-            >
-              {children}
-            </BottomSheetView>
-          )}
-        </BottomSheet>
-      </View>
-    </GestureHandlerRootView>
+      <IconButton
+        icon="arrow-back"
+        label={t.common.back}
+        onPress={onBack ?? (() => (router.canGoBack() ? router.back() : router.replace("/(root)/(tabs)/home")))}
+        style={{ position: "absolute", top: insets.top + 8, left: 16 }}
+      />
+
+      <BottomSheet
+        enableDynamicSizing
+        maxDynamicContentSize={maxSheet}
+        topInset={insets.top}
+        enablePanDownToClose={false}
+        keyboardBehavior="interactive"
+        android_keyboardInputMode="adjustResize"
+        backgroundStyle={{ backgroundColor: c.surface, borderRadius: radius.xl }}
+        handleIndicatorStyle={{ backgroundColor: c.borderStrong, width: 40 }}
+        style={[
+          elevation(2),
+          wide ? { maxWidth: maxContentWidth, width: "100%", alignSelf: "center", marginHorizontal: (width - maxContentWidth) / 2 } : null,
+        ]}
+      >
+        <BottomSheetScrollView keyboardShouldPersistTaps="handled">
+          <View
+            onLayout={(event) => setContentHeight(Math.round(event.nativeEvent.layout.height))}
+            style={{ paddingHorizontal: 20, paddingTop: 4, paddingBottom: insets.bottom + 20 }}
+          >
+            {children}
+          </View>
+        </BottomSheetScrollView>
+      </BottomSheet>
+    </View>
   );
 };
 

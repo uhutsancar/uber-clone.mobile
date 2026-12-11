@@ -1,154 +1,122 @@
 import { useAuth, useSignIn } from "@clerk/clerk-expo";
 import { Link, router } from "expo-router";
-import { useCallback, useState } from "react";
-import {
-  Alert,
-  Image,
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
-  Text,
-  useWindowDimensions,
-  View,
-} from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { useRef, useState } from "react";
+import { type TextInputInstance, View } from "react-native";
 
-import CustomButton from "@/components/CustomButton";
-import InputField from "@/components/InputField";
+import AuthShell from "@/components/AuthShell";
 import OAuth from "@/components/OAuth";
-import { icons, images } from "@/constants";
-import { logUnexpectedAuthError } from "@/lib/auth";
-
-const getErrorMessage = (error: any) =>
-  error?.errors?.[0]?.longMessage ||
-  error?.errors?.[0]?.message ||
-  error?.message ||
-  "Log in failed. Please try again.";
+import Button from "@/components/ui/Button";
+import Text from "@/components/ui/Text";
+import TextField from "@/components/ui/TextField";
+import { clerkMessage, EMAIL_PATTERN, logUnexpectedAuthError } from "@/lib/auth";
+import { useT } from "@/lib/i18n";
 
 const SignIn = () => {
   const { signIn, setActive, isLoaded } = useSignIn();
   const { isSignedIn } = useAuth();
-  const { width, height } = useWindowDimensions();
+  const t = useT();
+  const passwordRef = useRef<TextInputInstance>(null);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [submitted, setSubmitted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [form, setForm] = useState({
-    email: "",
-    password: "",
-  });
+  const [formError, setFormError] = useState<string | null>(null);
 
-  const heroHeight = Math.min(
-    250,
-    Math.max(190, Math.min(width * 0.58, height * 0.32)),
-  );
+  const emailError = submitted && !EMAIL_PATTERN.test(email.trim()) ? t.auth.emailInvalid : null;
+  const passwordError = submitted && !password ? t.auth.required : null;
 
-  const onSignInPress = useCallback(async () => {
+  const onSignIn = async () => {
     if (isSignedIn) {
       router.replace("/(root)/(tabs)/home");
       return;
     }
-
-    if (!isLoaded || isSubmitting) return;
+    setSubmitted(true);
+    setFormError(null);
+    if (!isLoaded || isSubmitting || !EMAIL_PATTERN.test(email.trim()) || !password) return;
 
     setIsSubmitting(true);
-
     try {
-      const signInAttempt = await signIn.create({
-        identifier: form.email.trim(),
-        password: form.password,
-      });
-
-      if (signInAttempt.status === "complete") {
-        await setActive({ session: signInAttempt.createdSessionId });
+      const attempt = await signIn.create({ identifier: email.trim(), password });
+      if (attempt.status === "complete") {
+        await setActive({ session: attempt.createdSessionId });
         router.replace("/(root)/(tabs)/home");
       } else {
-        Alert.alert("Error", "Log in failed. Please try again.");
+        setFormError(t.auth.signInFailed);
       }
-    } catch (error: any) {
+    } catch (error) {
       logUnexpectedAuthError("Sign in error", error);
-      Alert.alert("Error", getErrorMessage(error));
+      setFormError(clerkMessage(error, t.auth.signInFailed));
     } finally {
       setIsSubmitting(false);
     }
-  }, [form, isLoaded, isSignedIn, isSubmitting, setActive, signIn]);
+  };
 
   return (
-    <SafeAreaView className="flex-1 bg-white" edges={["top", "left", "right"]}>
-      <KeyboardAvoidingView
-        className="flex-1"
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-      >
-        <ScrollView
-          className="flex-1"
-          contentContainerStyle={{ flexGrow: 1, paddingBottom: 24 }}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
-          automaticallyAdjustKeyboardInsets={Platform.OS === "ios"}
-        >
-          <View className="flex-1 bg-white">
-            <View className="relative w-full" style={{ height: heroHeight }}>
-              <Image
-                source={images.signUpCar}
-                className="h-full w-full"
-                resizeMode="cover"
-              />
-              <Text className="absolute bottom-5 left-5 right-5 text-2xl text-black font-JakartaSemiBold">
-                Welcome 👋
-              </Text>
-            </View>
+    <AuthShell title={t.auth.signInTitle} body={t.auth.signInBody}>
+      <View style={{ gap: 18 }}>
+        <TextField
+          label={t.auth.email}
+          placeholder={t.auth.emailPlaceholder}
+          icon="mail-outline"
+          keyboardType="email-address"
+          autoCapitalize="none"
+          autoCorrect={false}
+          autoComplete="email"
+          textContentType="emailAddress"
+          returnKeyType="next"
+          submitBehavior="submit"
+          onSubmitEditing={() => passwordRef.current?.focus()}
+          value={email}
+          onChangeText={setEmail}
+          error={emailError}
+        />
+        <TextField
+          ref={passwordRef}
+          label={t.auth.password}
+          placeholder={t.auth.password}
+          icon="lock-closed-outline"
+          password
+          showPasswordLabel={t.auth.showPassword}
+          hidePasswordLabel={t.auth.hidePassword}
+          autoCapitalize="none"
+          autoComplete="current-password"
+          textContentType="password"
+          returnKeyType="go"
+          onSubmitEditing={onSignIn}
+          value={password}
+          onChangeText={setPassword}
+          error={passwordError}
+        />
+      </View>
 
-            <View
-              className="w-full self-center p-5"
-              style={{ maxWidth: 600 }}
-            >
-              <InputField
-                label="Email"
-                placeholder="Enter email"
-                icon={icons.email}
-                keyboardType="email-address"
-                autoCapitalize="none"
-                autoCorrect={false}
-                autoComplete="email"
-                textContentType="emailAddress"
-                value={form.email}
-                onChangeText={(email) => setForm((current) => ({ ...current, email }))}
-              />
+      {formError ? (
+        <Text variant="callout" tone="danger" accessibilityLiveRegion="polite" style={{ marginTop: 16 }}>
+          {formError}
+        </Text>
+      ) : null}
 
-              <InputField
-                label="Password"
-                placeholder="Enter password"
-                icon={icons.lock}
-                secureTextEntry
-                autoCapitalize="none"
-                autoComplete="password"
-                textContentType="password"
-                value={form.password}
-                onChangeText={(password) =>
-                  setForm((current) => ({ ...current, password }))
-                }
-                onSubmitEditing={onSignInPress}
-                returnKeyType="done"
-              />
+      <Button
+        title={isSubmitting ? t.auth.signingIn : t.auth.signIn}
+        onPress={onSignIn}
+        loading={isSubmitting}
+        disabled={!isLoaded}
+        haptic
+        style={{ marginTop: 24 }}
+      />
 
-              <CustomButton
-                title={isSubmitting ? "Signing In..." : "Sign In"}
-                onPress={onSignInPress}
-                disabled={!isLoaded || isSubmitting}
-                className={`mt-6 ${!isLoaded || isSubmitting ? "opacity-60" : ""}`}
-              />
+      <OAuth />
 
-              <OAuth />
-
-              <Link
-                href="/sign-up"
-                className="mt-10 text-center text-lg text-general-200"
-              >
-                {"Don't have an account? "}
-                <Text className="text-primary-500">Sign Up</Text>
-              </Link>
-            </View>
-          </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+      <View style={{ flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 6, marginTop: 28, flexWrap: "wrap" }}>
+        <Text variant="callout" tone="muted">
+          {t.auth.noAccount}
+        </Text>
+        <Link href="/(auth)/sign-up" replace accessibilityRole="link" style={{ paddingVertical: 12 }}>
+          <Text variant="label" tone="brand">
+            {t.auth.toSignUp}
+          </Text>
+        </Link>
+      </View>
+    </AuthShell>
   );
 };
 

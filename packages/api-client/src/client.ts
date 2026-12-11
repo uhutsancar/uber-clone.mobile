@@ -15,6 +15,12 @@ import {
   RealtimeTicketSchema,
   RideDetailsSchema,
   RideHistoryPageSchema,
+  RideStatsSchema,
+  SavedCardListSchema,
+  CardSetupSchema,
+  type CardSetup,
+  type RideStats,
+  type SavedCardList,
   type DriverOffer,
   type DriverProfile,
   type DriverRide,
@@ -214,6 +220,32 @@ export function createApiClient({ gatewayUrl = "", timeoutMs = DEFAULT_TIMEOUT_M
     async getPaymentStatus(sessionToken: string, rideId: string, signal?: AbortSignal): Promise<PaymentStatus> {
       const { url, options } = v1(`${ridePath(rideId)}/payment-status`, sessionToken, { signal });
       return getJson(url, PaymentStatusSchema, options);
+    },
+
+    /** `GET /v1/payment-methods`: the rider's saved cards (brand, last four, expiry), default first. */
+    listCards(sessionToken: string, signal?: AbortSignal): Promise<SavedCardList> {
+      return call("/v1/payment-methods", sessionToken, SavedCardListSchema, { signal });
+    },
+
+    /** `POST /v1/payment-methods/setup`: a SetupIntent client secret to add a card with PaymentSheet. */
+    createCardSetup(sessionToken: string, signal?: AbortSignal): Promise<CardSetup> {
+      return call("/v1/payment-methods/setup", sessionToken, CardSetupSchema, { method: "POST", json: {}, signal });
+    },
+
+    /** `POST /v1/payment-methods/:id/detach`: removes a saved card; answers the remaining list. */
+    removeCard(sessionToken: string, cardId: string, signal?: AbortSignal): Promise<SavedCardList> {
+      return call(`/v1/payment-methods/${encodeURIComponent(cardId)}/detach`, sessionToken, SavedCardListSchema, { method: "POST", json: {}, signal });
+    },
+
+    /** `POST /v1/payment-methods/:id/default`: makes a saved card the default; answers the updated list. */
+    setDefaultCard(sessionToken: string, cardId: string, signal?: AbortSignal): Promise<SavedCardList> {
+      return call(`/v1/payment-methods/${encodeURIComponent(cardId)}/default`, sessionToken, SavedCardListSchema, { method: "POST", json: {}, signal });
+    },
+
+    /** `GET /v1/me/ride-stats`: trips and charged amounts per month in the rider's time zone. */
+    rideStats(sessionToken: string, query: { months?: number; tz?: string } = {}, signal?: AbortSignal): Promise<RideStats> {
+      const params = new URLSearchParams({ months: String(query.months ?? 6), tz: query.tz ?? "UTC" }).toString();
+      return call(`/v1/me/ride-stats?${params}`, sessionToken, RideStatsSchema, { signal });
     },
 
     /** `GET /v1/me/rides`: the rider's trips, newest first (keyset cursor). */

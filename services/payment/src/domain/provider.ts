@@ -46,6 +46,17 @@ export interface IntentRequest {
   metadata: { paymentId: string; rideId: string };
 }
 
+/** A saved card: display fields only (no number, no fingerprint). */
+export interface CardSnapshot {
+  id: string;
+  brand: string;
+  last4: string;
+  expMonth: number;
+  expYear: number;
+  /** The customer the card is attached to, or null once detached. */
+  customerId: string | null;
+}
+
 export interface RefundRequest {
   paymentIntent: string;
   amount: number;
@@ -105,6 +116,14 @@ export interface PaymentProvider {
   retrieveRefund(refundId: string): Promise<RefundSnapshot>;
   /** Every refund of the intent's charges, for reconciling refunds made outside the service. */
   listRefunds(intentId: string): Promise<RefundSnapshot[]>;
+  /** Cards attached to the customer, newest first, and the customer's default card id. */
+  listCards(customerId: string): Promise<{ cards: CardSnapshot[]; defaultCardId: string | null }>;
+  /** A card PaymentMethod, or null when it does not exist or is not a card. */
+  retrieveCard(paymentMethodId: string): Promise<CardSnapshot | null>;
+  /** A SetupIntent that attaches the card the rider enters to the customer. The secret is returned, never stored. */
+  createCardSetup(customerId: string, userId: string, idempotencyKey: string): Promise<{ clientSecret: string }>;
+  detachCard(paymentMethodId: string): Promise<void>;
+  setDefaultCard(customerId: string, paymentMethodId: string): Promise<void>;
   /** Verifies the raw body against the Stripe-Signature header; throws WebhookSignatureError. */
   verifyWebhook(rawBody: Buffer, signatureHeader: string): WebhookEvent;
 }

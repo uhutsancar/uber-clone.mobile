@@ -11,7 +11,13 @@ import * as repo from "../infrastructure/payment-repository.ts";
 import type { PaymentRecord } from "../infrastructure/payment-repository.ts";
 import { applyIntent, applyRefunds, refresh } from "./state.ts";
 
-export type PaymentFailureCode = "payment_not_found" | "provider_unavailable" | "not_refundable" | "currency_mismatch" | "exceeds_captured";
+export type PaymentFailureCode =
+  | "payment_not_found"
+  | "provider_unavailable"
+  | "not_refundable"
+  | "currency_mismatch"
+  | "exceeds_captured"
+  | "card_not_found";
 
 export class PaymentFailure extends Error {
   override name = "PaymentFailure";

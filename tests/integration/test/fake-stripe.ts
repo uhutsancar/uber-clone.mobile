@@ -11,6 +11,7 @@ import Stripe from "stripe";
 
 import {
   ProviderError,
+  type CardSnapshot,
   type IntentRequest,
   type IntentSnapshot,
   type PaymentProvider,
@@ -32,6 +33,9 @@ export function createFakeStripe(webhookSecret: string) {
   const intents = new Map<string, StoredIntent>();
   const customers = new Map<string, { id: string; userId: string }>();
   const refunds = new Map<string, RefundSnapshot>();
+  /** Saved cards by PaymentMethod id, and each customer's default. */
+  const cards = new Map<string, CardSnapshot>();
+  const defaults = new Map<string, string>();
   const keys = new Map<string, { params: string; result: unknown }>();
   const faults: { method: Method; fault: Fault; code?: string }[] = [];
   /** Calls per method, and objects actually created (the money-relevant count). */
@@ -194,11 +198,43 @@ export function createFakeStripe(webhookSecret: string) {
     async listRefunds(intentId) {
       return intentOf(intentId).chargeRefunds.map((refundId) => structuredClone(refunds.get(refundId)!));
     },
+    async listCards(customerId) {
+      if (down) throw new ProviderError("uncertain", null, "network unreachable");
+      const own = [...cards.values()].filter((card) => card.customerId === customerId).reverse();
+      return { cards: structuredClone(own), defaultCardId: defaults.get(customerId) ?? null };
+    },
+    async retrieveCard(paymentMethodId) {
+      if (down) throw new ProviderError("uncertain", null, "network unreachable");
+      const card = cards.get(paymentMethodId);
+      return card ? structuredClone(card) : null;
+    },
+    async createCardSetup(customerId) {
+      if (down) throw new ProviderError("uncertain", null, "network unreachable");
+      return { clientSecret: `${id("seti")}_secret_${randomBytes(6).toString("hex")}` };
+    },
+    async detachCard(paymentMethodId) {
+      const card = cards.get(paymentMethodId);
+      if (!card) throw new ProviderError("rejected", "resource_missing", "No such PaymentMethod");
+      if (defaults.get(card.customerId ?? "") === paymentMethodId) defaults.delete(card.customerId!);
+      card.customerId = null;
+    },
+    async setDefaultCard(customerId, paymentMethodId) {
+      defaults.set(customerId, paymentMethodId);
+    },
     verifyWebhook: (rawBody, signature) => verifier.verifyWebhook(rawBody, signature),
   };
 
   return {
     provider,
+    /** What PaymentSheet in setup mode does on the device: a test card attached to the customer. */
+    attachCard(customerId: string, card: { brand?: string; last4?: string } = {}) {
+      const saved: CardSnapshot = { id: id("pm"), brand: card.brand ?? "visa", last4: card.last4 ?? "4242", expMonth: 12, expYear: 2034, customerId };
+      cards.set(saved.id, saved);
+      return saved.id;
+    },
+    customerOf(userId: string) {
+      return [...customers.values()].find((item) => item.userId === userId)?.id ?? null;
+    },
     calls,
     created,
     intents,

@@ -1,292 +1,237 @@
 import { useAuth, useSignUp } from "@clerk/clerk-expo";
+import * as Haptics from "expo-haptics";
 import { Link, router } from "expo-router";
-import { useState } from "react";
-import {
-  Alert,
-  Image,
-  KeyboardAvoidingView,
-  Platform,
-  ScrollView,
-  Text,
-  useWindowDimensions,
-  View,
-} from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { useEffect, useRef, useState } from "react";
+import { type TextInputInstance, View } from "react-native";
+import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 
-import CenteredModal from "@/components/CenteredModal";
-import CustomButton from "@/components/CustomButton";
-import InputField from "@/components/InputField";
+import AuthShell from "@/components/AuthShell";
 import OAuth from "@/components/OAuth";
-import { icons, images } from "@/constants";
-import { logUnexpectedAuthError } from "@/lib/auth";
+import Button from "@/components/ui/Button";
+import OtpInput from "@/components/ui/OtpInput";
+import Text from "@/components/ui/Text";
+import TextField from "@/components/ui/TextField";
+import { clerkMessage, EMAIL_PATTERN, logUnexpectedAuthError } from "@/lib/auth";
+import { useT } from "@/lib/i18n";
 
-const getErrorMessage = (error: any) =>
-  error?.errors?.[0]?.longMessage ||
-  error?.errors?.[0]?.message ||
-  error?.message ||
-  "Something went wrong. Please try again.";
+const RESEND_AFTER_S = 30;
+
+const splitName = (full: string) => {
+  const parts = full.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return {};
+  if (parts.length === 1) return { firstName: parts[0] };
+  return { firstName: parts.slice(0, -1).join(" "), lastName: parts[parts.length - 1] };
+};
 
 const SignUp = () => {
   const { isLoaded, signUp, setActive } = useSignUp();
   const { isSignedIn } = useAuth();
-  const { width, height } = useWindowDimensions();
-  const [showSuccessModal, setShowSuccessModal] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isVerifying, setIsVerifying] = useState(false);
-  const [form, setForm] = useState({
-    name: "",
-    email: "",
-    password: "",
-  });
-  const [verification, setVerification] = useState({
-    state: "default",
-    error: "",
-    code: "",
-  });
+  const t = useT();
+  const emailRef = useRef<TextInputInstance>(null);
+  const passwordRef = useRef<TextInputInstance>(null);
 
-  const heroHeight = Math.min(
-    250,
-    Math.max(190, Math.min(width * 0.58, height * 0.32)),
-  );
+  const [step, setStep] = useState<"details" | "verify">("details");
+  const [form, setForm] = useState({ name: "", email: "", password: "" });
+  const [submitted, setSubmitted] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [code, setCode] = useState("");
+  const [codeError, setCodeError] = useState<string | null>(null);
+  const [resendIn, setResendIn] = useState(0);
 
-  const onSignUpPress = async () => {
+  useEffect(() => {
+    if (resendIn <= 0) return;
+    const timer = setTimeout(() => setResendIn((s) => s - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [resendIn]);
+
+  const emailValid = EMAIL_PATTERN.test(form.email.trim());
+  const passwordValid = form.password.length >= 8;
+  const errors = {
+    name: submitted && !form.name.trim() ? t.auth.required : null,
+    email: submitted && !emailValid ? t.auth.emailInvalid : null,
+    password: submitted && !passwordValid ? t.auth.passwordWeak : null,
+  };
+
+  const createAccount = async () => {
     if (isSignedIn) {
       router.replace("/(root)/(tabs)/home");
       return;
     }
+    setSubmitted(true);
+    setFormError(null);
+    if (!isLoaded || busy || !form.name.trim() || !emailValid || !passwordValid) return;
 
-    if (!isLoaded || isSubmitting) return;
-
-    setIsSubmitting(true);
-
+    setBusy(true);
     try {
-      await signUp.create({
-        emailAddress: form.email.trim(),
-        password: form.password,
-      });
+      const account = { emailAddress: form.email.trim(), password: form.password };
+      try {
+        await signUp.create({ ...account, ...splitName(form.name) });
+      } catch (error: any) {
+        // Instances without name fields reject them; the account itself does not need them.
+        if (error?.errors?.[0]?.code !== "form_param_unknown") throw error;
+        await signUp.create(account);
+      }
       await signUp.prepareEmailAddressVerification({ strategy: "email_code" });
-      setVerification((current) => ({
-        ...current,
-        error: "",
-        state: "pending",
-      }));
-    } catch (error: any) {
+      setCode("");
+      setCodeError(null);
+      setResendIn(RESEND_AFTER_S);
+      setStep("verify");
+    } catch (error) {
       logUnexpectedAuthError("Sign up error", error);
-      Alert.alert("Error", getErrorMessage(error));
+      setFormError(clerkMessage(error, t.common.somethingWrong));
     } finally {
-      setIsSubmitting(false);
+      setBusy(false);
     }
   };
 
-  const onPressVerify = async () => {
-    if (!isLoaded || isVerifying) return;
-
-    setIsVerifying(true);
-
+  const verify = async (value = code) => {
+    if (!isLoaded || busy || value.length < 6) return;
+    setBusy(true);
+    setCodeError(null);
     try {
-      const completeSignUp = await signUp.attemptEmailAddressVerification({
-        code: verification.code.trim(),
-      });
-
-      if (completeSignUp.status !== "complete") {
-        setVerification((current) => ({
-          ...current,
-          error: "Verification failed. Please try again.",
-          state: "failed",
-        }));
+      const result = await signUp.attemptEmailAddressVerification({ code: value });
+      if (result.status !== "complete") {
+        setCodeError(t.auth.verifyFailed);
         return;
       }
-
-      // Clerk is the identity source; the identity service projects the user from
-      // Clerk's signed webhook (Faz 3). The old unauthenticated upsert is gone.
-      await setActive({ session: completeSignUp.createdSessionId });
-      setVerification((current) => ({
-        ...current,
-        error: "",
-        state: "success",
-      }));
-    } catch (error: any) {
+      // Clerk is the identity source; the identity service projects the user from Clerk's signed webhook.
+      await setActive({ session: result.createdSessionId });
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      router.replace("/(root)/(tabs)/home");
+    } catch (error) {
       logUnexpectedAuthError("Verification error", error);
-      setVerification((current) => ({
-        ...current,
-        error: getErrorMessage(error),
-        state: "failed",
-      }));
+      setCodeError(clerkMessage(error, t.auth.verifyFailed));
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
     } finally {
-      setIsVerifying(false);
+      setBusy(false);
     }
   };
 
-  const verificationVisible =
-    verification.state === "pending" || verification.state === "failed";
+  const resend = async () => {
+    if (!isLoaded || resendIn > 0) return;
+    try {
+      await signUp.prepareEmailAddressVerification({ strategy: "email_code" });
+      setResendIn(RESEND_AFTER_S);
+      setCodeError(null);
+    } catch (error) {
+      logUnexpectedAuthError("Resend code error", error);
+      setCodeError(clerkMessage(error, t.common.somethingWrong));
+    }
+  };
+
+  if (step === "verify") {
+    return (
+      <AuthShell title={t.auth.verifyTitle} body={t.auth.verifyBody(form.email.trim())} onBack={() => setStep("details")}>
+        <Animated.View entering={FadeIn.duration(220)} exiting={FadeOut.duration(120)}>
+          <OtpInput label={t.auth.code} value={code} onChangeText={setCode} onComplete={(value) => void verify(value)} error={!!codeError} />
+          {codeError ? (
+            <Text variant="callout" tone="danger" accessibilityLiveRegion="polite" style={{ marginTop: 12 }}>
+              {codeError}
+            </Text>
+          ) : null}
+          <Button
+            title={busy ? t.auth.verifying : t.auth.verify}
+            onPress={() => void verify()}
+            loading={busy}
+            disabled={code.length < 6}
+            style={{ marginTop: 24 }}
+          />
+          <Button
+            title={resendIn > 0 ? t.auth.resendIn(resendIn) : t.auth.resend}
+            variant="ghost"
+            disabled={resendIn > 0}
+            onPress={resend}
+            style={{ marginTop: 8 }}
+          />
+          <Button title={t.auth.changeEmail} variant="ghost" onPress={() => setStep("details")} />
+        </Animated.View>
+      </AuthShell>
+    );
+  }
 
   return (
-    <SafeAreaView className="flex-1 bg-white" edges={["top", "left", "right"]}>
-      <KeyboardAvoidingView
-        className="flex-1"
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-      >
-        <ScrollView
-          className="flex-1"
-          contentContainerStyle={{ flexGrow: 1, paddingBottom: 24 }}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
-          automaticallyAdjustKeyboardInsets={Platform.OS === "ios"}
-        >
-          <View className="flex-1 bg-white">
-            <View className="relative w-full" style={{ height: heroHeight }}>
-              <Image
-                source={images.signUpCar}
-                className="h-full w-full"
-                resizeMode="cover"
-              />
-              <Text className="absolute bottom-5 left-5 right-5 text-2xl text-black font-JakartaSemiBold">
-                Create Your Account
-              </Text>
-            </View>
+    <AuthShell title={t.auth.signUpTitle} body={t.auth.signUpBody}>
+      <View style={{ gap: 18 }}>
+        <TextField
+          label={t.auth.name}
+          placeholder={t.auth.namePlaceholder}
+          icon="person-outline"
+          autoComplete="name"
+          textContentType="name"
+          autoCapitalize="words"
+          returnKeyType="next"
+          submitBehavior="submit"
+          onSubmitEditing={() => emailRef.current?.focus()}
+          value={form.name}
+          onChangeText={(name) => setForm((current) => ({ ...current, name }))}
+          error={errors.name}
+        />
+        <TextField
+          ref={emailRef}
+          label={t.auth.email}
+          placeholder={t.auth.emailPlaceholder}
+          icon="mail-outline"
+          keyboardType="email-address"
+          autoCapitalize="none"
+          autoCorrect={false}
+          autoComplete="email"
+          textContentType="emailAddress"
+          returnKeyType="next"
+          submitBehavior="submit"
+          onSubmitEditing={() => passwordRef.current?.focus()}
+          value={form.email}
+          onChangeText={(email) => setForm((current) => ({ ...current, email }))}
+          error={errors.email}
+        />
+        <TextField
+          ref={passwordRef}
+          label={t.auth.password}
+          placeholder={t.auth.passwordPlaceholder}
+          icon="lock-closed-outline"
+          password
+          showPasswordLabel={t.auth.showPassword}
+          hidePasswordLabel={t.auth.hidePassword}
+          autoCapitalize="none"
+          autoComplete="new-password"
+          textContentType="newPassword"
+          returnKeyType="go"
+          onSubmitEditing={createAccount}
+          value={form.password}
+          onChangeText={(password) => setForm((current) => ({ ...current, password }))}
+          error={errors.password}
+          hint={form.password ? (passwordValid ? t.auth.passwordOk : t.auth.passwordWeak) : null}
+        />
+      </View>
 
-            <View
-              className="w-full self-center p-5"
-              style={{ maxWidth: 600 }}
-            >
-              <InputField
-                label="Name"
-                placeholder="Enter name"
-                icon={icons.person}
-                autoComplete="name"
-                textContentType="name"
-                value={form.name}
-                onChangeText={(name) => setForm((current) => ({ ...current, name }))}
-              />
-              <InputField
-                label="Email"
-                placeholder="Enter email"
-                icon={icons.email}
-                keyboardType="email-address"
-                autoCapitalize="none"
-                autoCorrect={false}
-                autoComplete="email"
-                textContentType="emailAddress"
-                value={form.email}
-                onChangeText={(email) => setForm((current) => ({ ...current, email }))}
-              />
-              <InputField
-                label="Password"
-                placeholder="Enter password"
-                icon={icons.lock}
-                secureTextEntry
-                autoCapitalize="none"
-                autoComplete="new-password"
-                textContentType="newPassword"
-                value={form.password}
-                onChangeText={(password) =>
-                  setForm((current) => ({ ...current, password }))
-                }
-                onSubmitEditing={onSignUpPress}
-                returnKeyType="done"
-              />
-              <CustomButton
-                title={isSubmitting ? "Creating Account..." : "Sign Up"}
-                onPress={onSignUpPress}
-                disabled={!isLoaded || isSubmitting}
-                className={`mt-6 ${!isLoaded || isSubmitting ? "opacity-60" : ""}`}
-              />
-              <OAuth />
-              <Link
-                href="/sign-in"
-                className="mt-10 text-center text-lg text-general-200"
-              >
-                {"Already have an account? "}
-                <Text className="text-primary-500">Log In</Text>
-              </Link>
-            </View>
-          </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
+      {formError ? (
+        <Text variant="callout" tone="danger" accessibilityLiveRegion="polite" style={{ marginTop: 16 }}>
+          {formError}
+        </Text>
+      ) : null}
 
-      <CenteredModal
-        visible={verificationVisible}
-        onBackdropPress={() =>
-          setVerification((current) => ({ ...current, state: "default" }))
-        }
-        onHide={() => {
-          if (verification.state === "success") {
-            setShowSuccessModal(true);
-          }
-        }}
-      >
-          <View
-            className="w-full self-center rounded-2xl bg-white px-6 py-8"
-            style={{ maxWidth: 520 }}
-          >
-            <Text className="mb-2 text-2xl font-JakartaExtraBold">
-              Verification
-            </Text>
-            <Text className="mb-5 font-Jakarta">
-              {"We've sent a verification code to "}
-              {form.email}.
-            </Text>
-            <InputField
-              label="Code"
-              icon={icons.lock}
-              placeholder="123456"
-              value={verification.code}
-              keyboardType="number-pad"
-              textContentType="oneTimeCode"
-              autoComplete="one-time-code"
-              onChangeText={(code) =>
-                setVerification((current) => ({
-                  ...current,
-                  code,
-                  error: "",
-                  state: "pending",
-                }))
-              }
-              onSubmitEditing={onPressVerify}
-            />
-            {!!verification.error && (
-              <Text className="mt-1 text-sm text-red-500">
-                {verification.error}
-              </Text>
-            )}
-            <CustomButton
-              title={isVerifying ? "Verifying..." : "Verify Email"}
-              onPress={onPressVerify}
-              disabled={isVerifying || !verification.code.trim()}
-              className={`mt-5 bg-success-500 ${
-                isVerifying || !verification.code.trim() ? "opacity-60" : ""
-              }`}
-            />
-          </View>
-      </CenteredModal>
+      <Button
+        title={busy ? t.auth.signingUp : t.auth.signUp}
+        onPress={createAccount}
+        loading={busy}
+        disabled={!isLoaded}
+        haptic
+        style={{ marginTop: 24 }}
+      />
 
-      <CenteredModal visible={showSuccessModal}>
-        <View
-          className="w-full self-center rounded-2xl bg-white px-6 py-8"
-          style={{ maxWidth: 520 }}
-        >
-          <Image
-            source={images.check}
-            className="mx-auto my-5 h-[110px] w-[110px]"
-            resizeMode="contain"
-          />
-          <Text className="text-center text-3xl font-JakartaBold">
-            Verified
+      <OAuth />
+
+      <View style={{ flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 6, marginTop: 28, flexWrap: "wrap" }}>
+        <Text variant="callout" tone="muted">
+          {t.auth.haveAccount}
+        </Text>
+        <Link href="/(auth)/sign-in" replace accessibilityRole="link" style={{ paddingVertical: 12 }}>
+          <Text variant="label" tone="brand">
+            {t.auth.toSignIn}
           </Text>
-          <Text className="mt-2 text-center text-base text-gray-400 font-Jakarta">
-            You have successfully verified your account.
-          </Text>
-          <CustomButton
-            title="Browse Home"
-            onPress={() => {
-              setShowSuccessModal(false);
-              router.replace("/(root)/(tabs)/home");
-            }}
-            className="mt-5"
-          />
-        </View>
-      </CenteredModal>
-    </SafeAreaView>
+        </Link>
+      </View>
+    </AuthShell>
   );
 };
 

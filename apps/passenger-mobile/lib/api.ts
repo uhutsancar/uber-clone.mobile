@@ -20,6 +20,8 @@ export const queryKeys = {
   myRides: (clerkUserId: string) => ["my-rides", clerkUserId] as const,
   ride: (clerkUserId: string, rideId: string) => ["ride", clerkUserId, rideId] as const,
   quote: (clerkUserId: string, trip: QuoteRequest | null) => ["quote", clerkUserId, trip] as const,
+  cards: (clerkUserId: string) => ["cards", clerkUserId] as const,
+  rideStats: (clerkUserId: string, months: number, tz: string) => ["ride-stats", clerkUserId, months, tz] as const,
 };
 
 /** States after which a ride never changes again. */
@@ -123,6 +125,31 @@ export const useQuote = (trip: QuoteRequest | null) => {
     enabled: Boolean(isSignedIn && userId && trip && config.apiBaseUrl),
     staleTime: (query) => (query.state.data ? Math.max(0, Date.parse(query.state.data.expiresAt) - Date.now() - 15_000) : 0),
     gcTime: 0,
+    retry: retryTransient,
+  });
+};
+
+/** The rider's saved cards (GET /v1/payment-methods); Stripe holds the cards. */
+export const useSavedCards = () => {
+  const { isSignedIn, userId, getToken } = useAuth();
+  return useQuery({
+    queryKey: queryKeys.cards(userId ?? ""),
+    queryFn: async ({ signal }) => api.listCards(await sessionToken(getToken), signal),
+    enabled: Boolean(isSignedIn && userId && config.apiBaseUrl),
+    staleTime: 60_000,
+    retry: retryTransient,
+  });
+};
+
+/** Trips and charged amounts per month in the device's time zone (GET /v1/me/ride-stats). */
+export const useRideStats = (months = 6) => {
+  const { isSignedIn, userId, getToken } = useAuth();
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  return useQuery({
+    queryKey: queryKeys.rideStats(userId ?? "", months, tz),
+    queryFn: async ({ signal }) => api.rideStats(await sessionToken(getToken), { months, tz }, signal),
+    enabled: Boolean(isSignedIn && userId && config.apiBaseUrl),
+    staleTime: 60_000,
     retry: retryTransient,
   });
 };
