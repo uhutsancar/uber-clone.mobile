@@ -24,11 +24,16 @@ export function memoryLog() {
   return { log, lines };
 }
 
+/** Creates only the topics that do not exist yet (several test files share the domain topics of one broker). */
 export async function createTopics(topics: [name: string, partitions: number][]) {
   const admin = kafka.admin();
   await admin.connect();
   try {
-    await admin.createTopics({ topics: topics.map(([topic, numPartitions]) => ({ topic, numPartitions, replicationFactor: 1 })) });
+    const existing = new Set(await admin.listTopics());
+    const missing = topics.filter(([name]) => !existing.has(name));
+    if (missing.length > 0) {
+      await admin.createTopics({ topics: missing.map(([topic, numPartitions]) => ({ topic, numPartitions, replicationFactor: 1 })) });
+    }
   } finally {
     await admin.disconnect();
   }

@@ -1,8 +1,9 @@
 // Adds the Faz 3-4 local-development secrets that are missing from the ignored
 // root .env, without printing any value:
 //   - INTERNAL_TOKEN_PRIVATE_JWK / INTERNAL_TOKEN_PUBLIC_JWK (Ed25519, gateway -> services)
+//   - MARKETPLACE_SERVICE_* and REALTIME_SERVICE_* JWK pairs (Ed25519 service identities)
 //   - IDENTITY_DATABASE_URL / DRIVER_DATABASE_URL / RIDE_DATABASE_URL / PRICING_DATABASE_URL /
-//     PAYMENT_DATABASE_URL
+//     PAYMENT_DATABASE_URL / LOCATION_DATABASE_URL / DISPATCH_DATABASE_URL
 //     (own login per service, random password,
 //     same host and database as DATABASE_URL); then run `npm run db:logins`
 // Only generated secret values are written: no comments or empty placeholders
@@ -26,13 +27,15 @@ const add = (name, value) => {
   values.set(name, value);
 };
 
-if (missing("INTERNAL_TOKEN_PRIVATE_JWK") !== missing("INTERNAL_TOKEN_PUBLIC_JWK")) {
-  throw new Error("Only one internal token key is set; remove it or add its pair");
-}
-if (missing("INTERNAL_TOKEN_PRIVATE_JWK")) {
+for (const prefix of ["INTERNAL_TOKEN", "MARKETPLACE_SERVICE", "REALTIME_SERVICE"]) {
+  const [privateName, publicName] = [`${prefix}_PRIVATE_JWK`, `${prefix}_PUBLIC_JWK`];
+  if (missing(privateName) !== missing(publicName)) {
+    throw new Error(`Only one ${prefix} key is set; remove it or add its pair`);
+  }
+  if (!missing(privateName)) continue;
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-  add("INTERNAL_TOKEN_PRIVATE_JWK", JSON.stringify(privateKey.export({ format: "jwk" })));
-  add("INTERNAL_TOKEN_PUBLIC_JWK", JSON.stringify(publicKey.export({ format: "jwk" })));
+  add(privateName, JSON.stringify(privateKey.export({ format: "jwk" })));
+  add(publicName, JSON.stringify(publicKey.export({ format: "jwk" })));
 }
 
 for (const [name, login] of [
@@ -41,6 +44,8 @@ for (const [name, login] of [
   ["RIDE_DATABASE_URL", "uber_rides_svc"],
   ["PRICING_DATABASE_URL", "uber_pricing_svc"],
   ["PAYMENT_DATABASE_URL", "uber_payments_svc"],
+  ["LOCATION_DATABASE_URL", "uber_location_svc"],
+  ["DISPATCH_DATABASE_URL", "uber_dispatch_svc"],
 ]) {
   if (!missing(name)) continue;
   if (missing("DATABASE_URL")) throw new Error("DATABASE_URL must be set first");

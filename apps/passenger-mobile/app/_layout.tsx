@@ -40,7 +40,8 @@ export default function RootLayout() {
 
   return (
     <SafeAreaProvider>
-      <ClerkProvider tokenCache={tokenCache} publishableKey={config.clerkPublishableKey}>
+      {/* Telemetry off: its flush scheduler calls cancelIdleCallback(Number(handle)), which throws on the RN new architecture. */}
+      <ClerkProvider tokenCache={tokenCache} publishableKey={config.clerkPublishableKey} telemetry={false}>
         <QueryClientProvider client={queryClient}>
         <ClerkLoaded>
           <Stack>

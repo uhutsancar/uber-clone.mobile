@@ -14,6 +14,9 @@ function keyPair() {
   };
 }
 
+const USER = "0190f5d2-7b9a-7cc1-9f43-5e2d4a6b8c01";
+const DRIVER = "0190f5d2-7b9a-7cc1-9f43-5e2d4a6b8c0d";
+
 const claims = {
   audience: "driver" as const,
   scope: "user" as const,
@@ -71,4 +74,39 @@ test("an unmounted optional secret file reads as unset; a required one fails", a
   const env = { OPTIONAL_FILE: "/run/secrets/does-not-exist" };
   assert.equal(readSecret(env, "OPTIONAL"), undefined);
   assert.throws(() => requireSecret(env, "OPTIONAL"), ConfigError);
+});
+
+test("service identities: each verifier accepts one issuer, and the driver id is signed in", async () => {
+  const gateway = keyPair();
+  const marketplace = keyPair();
+  const signGateway = await createInternalTokenSigner(gateway.privateJwk);
+  const signMarketplace = await createInternalTokenSigner(marketplace.privateJwk, "marketplace");
+  const rideFromMarketplace = await createInternalTokenVerifier(marketplace.publicJwk, "ride", "marketplace");
+  const rideFromGateway = await createInternalTokenVerifier(gateway.publicJwk, "ride");
+
+  const dispatch = await signMarketplace({ audience: "ride", scope: "rides:dispatch", clerkSubject: "service:marketplace", requestId: "req-12345678" });
+  assert.equal((await rideFromMarketplace(dispatch))?.scope, "rides:dispatch");
+  assert.equal(await rideFromGateway(dispatch), null, "a marketplace token is not a gateway token");
+
+  const user = await signGateway({ audience: "ride", scope: "user", clerkSubject: "user_abc", userId: USER, driverId: DRIVER, requestId: "req-12345678" });
+  assert.equal(await rideFromMarketplace(user), null);
+  assert.deepEqual(await rideFromGateway(user), {
+    audience: "ride",
+    scope: "user",
+    clerkSubject: "user_abc",
+    userId: USER,
+    driverId: DRIVER,
+    requestId: "req-12345678",
+  });
+});
+
+test("two tokens with the same claims in the same second are distinct (single-use tickets)", async () => {
+  const keys = keyPair();
+  const sign = await createInternalTokenSigner(keys.privateJwk);
+  const ticket = { ...claims, audience: "realtime" as const, scope: "realtime:connect" as const };
+  const [first, second] = await Promise.all([sign(ticket), sign(ticket)]);
+  assert.notEqual(first, second);
+  const verify = await createInternalTokenVerifier(keys.publicJwk, "realtime");
+  assert.deepEqual(await verify(first), ticket);
+  assert.deepEqual(await verify(second), ticket);
 });

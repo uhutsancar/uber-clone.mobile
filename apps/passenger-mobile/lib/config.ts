@@ -22,8 +22,12 @@ export const config = {
   geoapifyApiKey: process.env.EXPO_PUBLIC_GEOAPIFY_API_KEY ?? "",
   /**
    * Origin of the API gateway (`/v1/*`), reachable from the device (LAN, TLS
-   * tunnel or `adb reverse`). Empty disables the v1 calls; the legacy Expo API
-   * routes always use the dev server origin.
+   * tunnel or `adb reverse`). Empty disables the v1 calls.
    */
   apiBaseUrl: process.env.EXPO_PUBLIC_API_BASE_URL ?? "",
+  /**
+   * Origin of the realtime (Socket.IO) service. Empty disables live updates:
+   * ride screens then refresh from the gateway on a timer instead.
+   */
+  realtimeUrl: process.env.EXPO_PUBLIC_REALTIME_URL ?? "",
 } as const;

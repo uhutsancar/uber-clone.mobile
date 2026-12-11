@@ -33,6 +33,8 @@ export const DriverProfileSchema = z.object({
   online: z.boolean(),
   version: z.number().int().nonnegative(),
   vehicle: z.object({ category: z.string(), seats: z.number().int() }).nullable(),
+  /** The current online session (null while offline): GPS is accepted only for it. */
+  session: z.object({ sessionId: z.uuid(), generation: z.number().int().positive() }).nullable(),
 });
 
 /**

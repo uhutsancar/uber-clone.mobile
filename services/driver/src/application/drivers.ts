@@ -8,6 +8,7 @@ import {
   decideAvailability,
   decideIdentityUpdate,
   onlineAfterEligibility,
+  presencePayload,
   type AvailabilityRejection,
   type Driver,
   type Eligibility,
@@ -28,7 +29,7 @@ function event(
   driver: Driver,
   eventType: string,
   eventIndex: number,
-  payload: Record<string, unknown>,
+  extra: Record<string, unknown>,
   correlationId: string,
   causationId?: string,
 ) {
@@ -43,7 +44,7 @@ function event(
     producer: PRODUCER,
     correlationId,
     causationId,
-    payload: { driverId: driver.id, ...payload },
+    payload: { ...presencePayload(driver), ...extra },
   };
 }
 
@@ -51,6 +52,11 @@ export function createDriverService(pool: pg.Pool) {
   return {
     async profile(userId: string): Promise<Driver | null> {
       return drivers.findByUserId(pool, userId);
+    },
+
+    /** Gateway lookup for driver routes: the immutable user -> driver mapping. */
+    async resolve(userId: string): Promise<string | null> {
+      return (await drivers.findByUserId(pool, userId))?.id ?? null;
     },
 
     /** Driver command: state, version and DriverOnlineChanged commit together. */
@@ -67,9 +73,9 @@ export function createDriverService(pool: pg.Pool) {
         if (decision.kind === "rejected") return { ok: false, reason: decision.reason };
         if (decision.kind === "unchanged") return { ok: true, driver };
 
-        const version = await drivers.updateState(client, driver.id, { online, eligibility: driver.eligibility });
-        const updated = { ...driver, online, version };
-        await appendOutboxEvent(client, "fleet", event(updated, "DriverOnlineChanged", 0, { online }, correlationId));
+        const written = await drivers.updateState(client, driver.id, { online, eligibility: driver.eligibility });
+        const updated = { ...driver, online, ...written };
+        await appendOutboxEvent(client, "fleet", event(updated, "DriverOnlineChanged", 0, {}, correlationId));
         return { ok: true, driver: updated };
       });
     },
@@ -85,7 +91,7 @@ export function createDriverService(pool: pg.Pool) {
         await appendOutboxEvent(
           client,
           "fleet",
-          event(driver, "DriverEligibilityChanged", 0, { eligibility: driver.eligibility }, correlationId),
+          event(driver, "DriverEligibilityChanged", 0, {}, correlationId),
         );
         return driver;
       });
@@ -97,11 +103,11 @@ export function createDriverService(pool: pg.Pool) {
         const driver = await drivers.findById(client, driverId, true);
         if (!driver || driver.eligibility === eligibility) return driver;
         const online = onlineAfterEligibility(driver, eligibility);
-        const version = await drivers.updateState(client, driver.id, { online, eligibility });
-        const updated = { ...driver, eligibility, online, version };
-        await appendOutboxEvent(client, "fleet", event(updated, "DriverEligibilityChanged", 0, { eligibility }, correlationId));
+        const written = await drivers.updateState(client, driver.id, { online, eligibility });
+        const updated = { ...driver, eligibility, online, ...written };
+        await appendOutboxEvent(client, "fleet", event(updated, "DriverEligibilityChanged", 0, {}, correlationId));
         if (online !== driver.online) {
-          await appendOutboxEvent(client, "fleet", event(updated, "DriverOnlineChanged", 1, { online }, correlationId));
+          await appendOutboxEvent(client, "fleet", event(updated, "DriverOnlineChanged", 1, {}, correlationId));
         }
         return updated;
       });
@@ -121,11 +127,11 @@ export function createDriverService(pool: pg.Pool) {
       if (update.kind === "stale") return;
       await drivers.recordIdentityVersion(client, driver.id, identityEvent.aggregateVersion);
       if (update.kind === "force_offline") {
-        const version = await drivers.updateState(client, driver.id, { online: false, eligibility: driver.eligibility });
+        const written = await drivers.updateState(client, driver.id, { online: false, eligibility: driver.eligibility });
         await appendOutboxEvent(
           client,
           "fleet",
-          event({ ...driver, online: false, version }, "DriverOnlineChanged", 0, { online: false, reason: "account_inactive" }, identityEvent.correlationId, identityEvent.eventId),
+          event({ ...driver, online: false, ...written }, "DriverOnlineChanged", 0, { reason: "account_inactive" }, identityEvent.correlationId, identityEvent.eventId),
         );
       }
     },

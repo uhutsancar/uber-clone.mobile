@@ -169,13 +169,28 @@ const Payment = ({ quote, onQuoteExpired }: PaymentProps) => {
                 ? "This booking was closed and nothing is held on your card."
                 : "Stripe is still confirming your card. Nothing has been charged; your ride starts looking for a driver as soon as the hold is confirmed."}
           </Text>
+          {result !== null && !closed ? (
+            <CustomButton
+              title="Track Ride"
+              onPress={() => {
+                const rideId = result.rideId;
+                setResult(null);
+                // Home stays under the ride screen, so Back from tracking leads home.
+                router.dismissAll();
+                router.push({ pathname: "/(root)/ride/[rideId]", params: { rideId } });
+              }}
+              className="mt-5"
+            />
+          ) : null}
           <CustomButton
             title="Back Home"
+            bgVariant={result !== null && !closed ? "outline" : "primary"}
+            textVariant={result !== null && !closed ? "primary" : "default"}
             onPress={() => {
               setResult(null);
               router.push("/(root)/(tabs)/home");
             }}
-            className="mt-5"
+            className="mt-3"
           />
           {result !== null && !closed && result.state !== "CAPTURED" && (
             <CustomButton

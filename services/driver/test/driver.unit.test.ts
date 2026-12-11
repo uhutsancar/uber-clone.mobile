@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { decideAvailability, onlineAfterEligibility, type Driver } from "../src/domain/driver.ts";
+import { currentSession, decideAvailability, onlineAfterEligibility, presencePayload, type Driver } from "../src/domain/driver.ts";
 
 const driver: Driver = {
   id: "0190f5d2-7b9a-7cc1-9f43-5e2d4a6b8c01",
@@ -11,6 +11,8 @@ const driver: Driver = {
   version: 3,
   vehicle: { category: "STANDARD", seats: 4 },
   identityUserVersion: 0,
+  sessionId: null,
+  sessionGeneration: 0,
 };
 
 test("an eligible driver with a vehicle goes online; a retry of the same command is unchanged", () => {
@@ -31,4 +33,19 @@ test("stale version, missing approval or vehicle are rejected; going offline is 
 test("losing eligibility forces offline", () => {
   assert.equal(onlineAfterEligibility({ ...driver, online: true }, "SUSPENDED"), false);
   assert.equal(onlineAfterEligibility({ ...driver, online: true }, "ELIGIBLE"), true);
+});
+
+test("presence events carry the full availability snapshot with the server-issued session", () => {
+  const online = { ...driver, online: true, version: 4, sessionId: "0190f5d2-7b9a-7cc1-9f43-5e2d4a6b8c03", sessionGeneration: 2 };
+  assert.deepEqual(presencePayload(online), {
+    driverId: driver.id,
+    eligibility: "ELIGIBLE",
+    online: true,
+    sessionId: online.sessionId,
+    sessionGeneration: 2,
+    category: "STANDARD",
+    seats: 4,
+  });
+  assert.deepEqual(currentSession(online), { sessionId: online.sessionId, generation: 2 });
+  assert.equal(currentSession({ ...online, online: false }), null, "an offline driver has no current session");
 });

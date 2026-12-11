@@ -17,7 +17,8 @@ import GoogleTextInput from "@/components/GoogleTextInput";
 import Map from "@/components/Map";
 import RideCard from "@/components/RideCard";
 import { icons, images } from "@/constants";
-import { useUserRides } from "@/lib/api";
+import { queryClient, TERMINAL_RIDE_STATES, useMyRides } from "@/lib/api";
+import { RIDE_STATE_COPY } from "@/lib/ride-status";
 import { useLocationStore } from "@/store";
 
 const Home = () => {
@@ -28,10 +29,13 @@ const Home = () => {
   const mapHeight = Math.min(360, Math.max(240, width * 0.7));
 
   const {
-    data: recentRides,
+    data: ridePages,
     isLoading: loading,
     isError: ridesUnavailable,
-  } = useUserRides(user?.id);
+  } = useMyRides(5);
+  const recentRides = ridePages?.pages[0]?.items;
+  // Newest first: an unfinished ride is always the first one.
+  const activeRide = recentRides?.find((ride) => !TERMINAL_RIDE_STATES.has(ride.state));
 
   useEffect(() => {
     let isMounted = true;
@@ -69,6 +73,8 @@ const Home = () => {
 
   const handleSignOut = async () => {
     await signOut();
+    // Nothing of this account stays in memory (the socket closes with the session).
+    queryClient.clear();
     router.replace("/(auth)/sign-in");
   };
 
@@ -87,9 +93,9 @@ const Home = () => {
       edges={["top", "left", "right"]}
     >
       <FlatList
-        data={recentRides?.slice(0, 5)}
+        data={recentRides}
         renderItem={({ item }) => <RideCard ride={item} />}
-        keyExtractor={(item, index) => `${item.created_at}-${index}`}
+        keyExtractor={(item) => item.rideId}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         removeClippedSubviews={false}
@@ -140,6 +146,25 @@ const Home = () => {
                 <Image source={icons.out} className="h-4 w-4" />
               </TouchableOpacity>
             </View>
+
+            {activeRide ? (
+              <TouchableOpacity
+                onPress={() =>
+                  router.push({ pathname: "/(root)/ride/[rideId]", params: { rideId: activeRide.rideId } })
+                }
+                className="mb-4 min-h-[56px] flex-row items-center justify-between rounded-2xl bg-primary-500 px-5 py-3"
+                accessibilityRole="button"
+                accessibilityLabel={`Current ride: ${RIDE_STATE_COPY[activeRide.state].label}. Track ride`}
+              >
+                <View className="mr-3 flex-1">
+                  <Text className="text-sm text-white font-JakartaMedium">Current ride</Text>
+                  <Text className="text-lg text-white font-JakartaBold" numberOfLines={1}>
+                    {RIDE_STATE_COPY[activeRide.state].label}
+                  </Text>
+                </View>
+                <Text className="text-md text-white font-JakartaSemiBold">Track</Text>
+              </TouchableOpacity>
+            ) : null}
 
             <GoogleTextInput
               icon={icons.search}

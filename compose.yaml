@@ -285,7 +285,7 @@ services:
       args: { WORKSPACE: "@uber-clone/routing-pricing", SERVICE_DIR: services/routing-pricing }
     image: uber-clone/routing-pricing:local
     init: true
-    secrets: [pricing_database_url, internal_token_public_jwk, google_routes_api_key]
+    secrets: [pricing_database_url, internal_token_public_jwk, google_routes_api_key, marketplace_service_public_jwk]
     environment:
       PORT: "8083"
       DATABASE_URL_FILE: /run/secrets/pricing_database_url
@@ -295,6 +295,9 @@ services:
       INTERNAL_TOKEN_PUBLIC_JWK_FILE: /run/secrets/internal_token_public_jwk
       # Server-only Google Routes key (not the mobile Maps key). Unset: quotes answer 503.
       GOOGLE_ROUTES_API_KEY_FILE: /run/secrets/google_routes_api_key
+      # Dispatch ETA matrix: only marketplace-signed calls; elements per minute per replica.
+      MARKETPLACE_SERVICE_PUBLIC_JWK_FILE: /run/secrets/marketplace_service_public_jwk
+      ROUTE_MATRIX_ELEMENTS_PER_MINUTE: ${ROUTE_MATRIX_ELEMENTS_PER_MINUTE:-300}
       KAFKA_BROKERS: kafka:29092
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -316,7 +319,7 @@ services:
       args: { WORKSPACE: "@uber-clone/ride", SERVICE_DIR: services/ride }
     image: uber-clone/ride:local
     init: true
-    secrets: [ride_database_url, internal_token_public_jwk]
+    secrets: [ride_database_url, internal_token_public_jwk, marketplace_service_public_jwk, realtime_service_public_jwk]
     environment:
       PORT: "8084"
       DATABASE_URL_FILE: /run/secrets/ride_database_url
@@ -326,8 +329,12 @@ services:
       INTERNAL_TOKEN_PUBLIC_JWK_FILE: /run/secrets/internal_token_public_jwk
       ROUTING_PRICING_URL: http://routing-pricing:8083
       KAFKA_BROKERS: kafka:29092
-      # No dispatcher before Faz 5, so booking answers 503 instead of starting a card hold
-      # nobody can serve. An unpaid ride is cancelled after this window.
+      # The marketplace (Faz 5) dispatches paid rides: only its signed calls may reserve
+      # drivers; realtime may check ride participants. An unpaid ride is cancelled after
+      # the payment window; an offer expires after OFFER_TTL_SECONDS (durable, in the DB).
+      MARKETPLACE_SERVICE_PUBLIC_JWK_FILE: /run/secrets/marketplace_service_public_jwk
+      REALTIME_SERVICE_PUBLIC_JWK_FILE: /run/secrets/realtime_service_public_jwk
+      OFFER_TTL_SECONDS: ${OFFER_TTL_SECONDS:-15}
       PAYMENT_WINDOW_SECONDS: ${PAYMENT_WINDOW_SECONDS:-900}
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -391,6 +398,7 @@ services:
       RIDE_URL: http://ride:8084
       ROUTING_PRICING_URL: http://routing-pricing:8083
       PAYMENT_URL: http://payment:8086
+      MARKETPLACE_URL: http://marketplace:8085
       REDIS_HOST: redis
       REDIS_USERNAME: app
       REDIS_PASSWORD_FILE: /run/secrets/redis_app_password
@@ -414,6 +422,81 @@ services:
         limits: { cpus: "1", memory: 256m }
     logging: *logging
 
+  # Faz 5 marketplace deploy unit: Location (GPS ingestion, Redis GEO live index, S2/H3,
+  # nearby) and Dispatch (durable jobs, ETA ranking, reservations through ride). Two DB
+  # logins, one per domain. No host port: reached through the gateway and realtime.
+  marketplace:
+    profiles: ["core"]
+    build:
+      context: .
+      dockerfile: infra/docker/service.Dockerfile
+      target: runtime
+      args: { WORKSPACE: "@uber-clone/marketplace", SERVICE_DIR: services/marketplace }
+    image: uber-clone/marketplace:local
+    init: true
+    secrets:
+      [location_database_url, dispatch_database_url, internal_token_public_jwk, marketplace_service_private_jwk, realtime_service_public_jwk, redis_app_password]
+    environment:
+      PORT: "8085"
+      LOCATION_DATABASE_URL_FILE: /run/secrets/location_database_url
+      DISPATCH_DATABASE_URL_FILE: /run/secrets/dispatch_database_url
+      DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
+      DB_CA_FILE: ${DB_CA_FILE:-}
+      DB_LOCALHOST_ALIAS: host.docker.internal
+      INTERNAL_TOKEN_PUBLIC_JWK_FILE: /run/secrets/internal_token_public_jwk
+      MARKETPLACE_SERVICE_PRIVATE_JWK_FILE: /run/secrets/marketplace_service_private_jwk
+      REALTIME_SERVICE_PUBLIC_JWK_FILE: /run/secrets/realtime_service_public_jwk
+      RIDE_URL: http://ride:8084
+      ROUTING_PRICING_URL: http://routing-pricing:8083
+      REDIS_HOST: redis
+      REDIS_USERNAME: app
+      REDIS_PASSWORD_FILE: /run/secrets/redis_app_password
+      KAFKA_BROKERS: kafka:29092
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks: [services, data, egress]
+    # Not ready (503) until migrations 0016-0017 exist (PostGIS) and a service zone is loaded.
+    healthcheck: *service-health
+    restart: unless-stopped
+    stop_grace_period: 20s
+    deploy:
+      resources:
+        limits: { cpus: "1", memory: 384m }
+    logging: *logging
+
+  # Socket.IO for both apps (Redis Streams adapter: any number of replicas). The handshake
+  # needs a single-use gateway ticket (POST /v1/realtime/ticket), never the Clerk token.
+  realtime:
+    profiles: ["core"]
+    build:
+      context: .
+      dockerfile: infra/docker/service.Dockerfile
+      target: runtime
+      args: { WORKSPACE: "@uber-clone/realtime", SERVICE_DIR: services/realtime }
+    image: uber-clone/realtime:local
+    init: true
+    secrets: [internal_token_public_jwk, realtime_service_private_jwk, redis_app_password]
+    environment:
+      PORT: "8090"
+      INTERNAL_TOKEN_PUBLIC_JWK_FILE: /run/secrets/internal_token_public_jwk
+      REALTIME_SERVICE_PRIVATE_JWK_FILE: /run/secrets/realtime_service_private_jwk
+      RIDE_URL: http://ride:8084
+      MARKETPLACE_URL: http://marketplace:8085
+      REDIS_HOST: redis
+      REDIS_USERNAME: app
+      REDIS_PASSWORD_FILE: /run/secrets/redis_app_password
+      KAFKA_BROKERS: kafka:29092
+    ports:
+      - "127.0.0.1:8090:8090"
+    networks: [services, data]
+    healthcheck: *service-health
+    restart: unless-stopped
+    stop_grace_period: 20s
+    deploy:
+      resources:
+        limits: { cpus: "1", memory: 256m }
+    logging: *logging
+
   # One-shot: `npm run db:logins`. Creates/updates uber_<service>_svc logins
   # (SCRAM verifier computed locally) as members of their domain role only.
   db-logins:
@@ -425,7 +508,8 @@ services:
     image: uber-clone/migration:local
     init: true
     command: ["logins"]
-    secrets: [database_url, identity_database_url, driver_database_url, ride_database_url, pricing_database_url, payment_database_url]
+    secrets:
+      [database_url, identity_database_url, driver_database_url, ride_database_url, pricing_database_url, payment_database_url, location_database_url, dispatch_database_url]
     environment:
       DATABASE_URL_FILE: /run/secrets/database_url
       IDENTITY_DATABASE_URL_FILE: /run/secrets/identity_database_url
@@ -433,6 +517,8 @@ services:
       RIDE_DATABASE_URL_FILE: /run/secrets/ride_database_url
       PRICING_DATABASE_URL_FILE: /run/secrets/pricing_database_url
       PAYMENT_DATABASE_URL_FILE: /run/secrets/payment_database_url
+      LOCATION_DATABASE_URL_FILE: /run/secrets/location_database_url
+      DISPATCH_DATABASE_URL_FILE: /run/secrets/dispatch_database_url
       DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
       DB_CA_FILE: ${DB_CA_FILE:-}
       DB_LOCALHOST_ALIAS: host.docker.internal
@@ -615,10 +701,11 @@ services:
         limits: { cpus: "0.5", memory: 128m }
     logging: *logging
 
-  # The whole backend in one process on the disposable PostGIS/Redis/Kafka of the test
-  # profile, for the device smoke (Expo Go -> adb reverse -> 127.0.0.1:8180). Real Clerk
-  # session verification and real Stripe test mode; the route provider is a labelled
-  # straight-line fixture (B-05: no Google Routes key) and rides can be booked without a dispatcher.
+  # The whole Faz 5 backend in one process on the disposable PostGIS/Redis/Kafka of the test
+  # profile, for the device smoke (Expo Go -> adb reverse -> 127.0.0.1:8180 HTTP and :8190
+  # Socket.IO). Real Clerk session verification and real Stripe test mode; the route provider
+  # is a labelled straight-line fixture (B-05: no Google Routes key) and `npm run sandbox:sim`
+  # drives labelled SIMULATED drivers through the loopback control port.
   sandbox-stack:
     profiles: ["sandbox"]
     build:
@@ -641,8 +728,10 @@ services:
       CLERK_JWT_KEY_FILE: /run/secrets/clerk_jwt_key
       CLERK_ISSUER: ${CLERK_ISSUER:-}
       SANDBOX_PORT: "8180"
+      SANDBOX_REALTIME_PORT: "8190"
     ports:
       - "127.0.0.1:8180:8180"
+      - "127.0.0.1:8190:8190"
     networks: [test, egress]
     depends_on:
       test-postgres: { condition: service_healthy }
@@ -699,6 +788,10 @@ secrets:
     environment: PRICING_DATABASE_URL
   payment_database_url:
     environment: PAYMENT_DATABASE_URL
+  location_database_url:
+    environment: LOCATION_DATABASE_URL
+  dispatch_database_url:
+    environment: DISPATCH_DATABASE_URL
   stripe_secret_key:
     environment: STRIPE_SECRET_KEY
   stripe_webhook_secret:
@@ -709,6 +802,14 @@ secrets:
     environment: INTERNAL_TOKEN_PRIVATE_JWK
   internal_token_public_jwk:
     environment: INTERNAL_TOKEN_PUBLIC_JWK
+  marketplace_service_private_jwk:
+    environment: MARKETPLACE_SERVICE_PRIVATE_JWK
+  marketplace_service_public_jwk:
+    environment: MARKETPLACE_SERVICE_PUBLIC_JWK
+  realtime_service_private_jwk:
+    environment: REALTIME_SERVICE_PRIVATE_JWK
+  realtime_service_public_jwk:
+    environment: REALTIME_SERVICE_PUBLIC_JWK
   clerk_jwt_key:
     environment: CLERK_JWT_KEY
   clerk_secret_key:

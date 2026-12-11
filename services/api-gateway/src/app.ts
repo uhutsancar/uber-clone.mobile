@@ -9,6 +9,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 
 import type { ClerkVerifier } from "./clerk-auth.ts";
 import type { GatewayConfig } from "./config.ts";
+import type { DriverResolver } from "./driver-resolver.ts";
 import { buildOpenApi } from "./openapi.ts";
 import type { RateLimiter } from "./rate-limit.ts";
 import { ROUTES, type GatewayRoute } from "./routes.ts";
@@ -19,6 +20,7 @@ export interface GatewayDeps {
   verifyClerk: ClerkVerifier | null;
   rateLimit: RateLimiter;
   resolveUser: UserResolver;
+  resolveDriver: DriverResolver;
   signInternal: InternalTokenSigner;
   ready?: () => Promise<void>;
   fetchImpl?: typeof fetch;
@@ -93,11 +95,29 @@ export function buildGateway(deps: GatewayDeps) {
       await enforce(`user:${subject}`, deps.config.limits.perUserPerMinute);
       const user = await deps.resolveUser(subject, request.id);
       if (user.state !== "ACTIVE") throw new HttpError(403, "account_disabled", "This account is not active");
+      // Driver routes: the driver id is resolved here and signed in, never taken from the client.
+      const wantsDriver = route.actor === "driver" || route.upstream === "gateway";
+      const driverId = wantsDriver ? await deps.resolveDriver(user.userId, subject, request.id) : null;
+      if (route.actor === "driver" && !driverId) throw new HttpError(403, "not_a_driver", "This account is not registered as a driver");
+      if (route.upstream === "gateway") {
+        // Realtime ticket: a 30 s token for the socket handshake, bound to the user (and driver).
+        const ticket = await deps.signInternal({
+          audience: "realtime",
+          scope: "realtime:connect",
+          clerkSubject: subject,
+          userId: user.userId,
+          driverId: driverId ?? undefined,
+          requestId: request.id,
+        });
+        reply.header("cache-control", "no-store");
+        return reply.code(201).send({ ticket, expiresAt: new Date(Date.now() + 30_000).toISOString() });
+      }
       headers[INTERNAL_TOKEN_HEADER] = await deps.signInternal({
         audience: route.upstream,
         scope: "user",
         clerkSubject: subject,
         userId: user.userId,
+        driverId: driverId ?? undefined,
         requestId: request.id,
       });
       if (route.delegate) {
@@ -118,6 +138,7 @@ export function buildGateway(deps: GatewayDeps) {
     const body = Buffer.isBuffer(request.body) && request.body.length > 0 ? new Uint8Array(request.body) : undefined;
     if (body) headers["content-type"] = request.headers["content-type"] ?? "application/octet-stream";
 
+    if (route.upstream === "gateway") throw new HttpError(404, "not_found", "Route not found");
     let response: Response;
     try {
       // The client's raw path and query are never forwarded (see upstreamPath).

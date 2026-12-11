@@ -4,6 +4,7 @@
 !package.json
 !package-lock.json
 !apps/passenger-mobile/package.json
+!apps/driver-mobile/package.json
 !packages/contracts/package.json
 !packages/api-client/package.json
 !packages/db/package.json
@@ -19,6 +20,10 @@
 !packages/kafka/package.json
 !packages/kafka/tsconfig.json
 !packages/kafka/src/
+!packages/geo/package.json
+!packages/geo/tsconfig.json
+!packages/geo/src/
+!packages/geo/test/
 !packages/contracts/src/
 !services/*/package.json
 !services/*/tsconfig.json

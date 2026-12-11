@@ -19,6 +19,7 @@ import { Redis } from "ioredis";
 import { buildGateway } from "../../../services/api-gateway/src/app.ts";
 import { createClerkVerifier } from "../../../services/api-gateway/src/clerk-auth.ts";
 import { createRedisRateLimiter } from "../../../services/api-gateway/src/rate-limit.ts";
+import { createDriverResolver } from "../../../services/api-gateway/src/driver-resolver.ts";
 import { createUserResolver } from "../../../services/api-gateway/src/user-resolver.ts";
 import { createUserService } from "../../../services/identity/src/application/users.ts";
 import { buildIdentityApp } from "../../../services/identity/src/presentation/http.ts";
@@ -74,6 +75,9 @@ before(async () => {
     buildRoutingPricingApp({
       createQuotes: () => createQuoteService({ pool: db.pools.pricing, routes, ttlSeconds: 120 }),
       verifyInternal: await createInternalTokenVerifier(publicJwk, "routing-pricing"),
+      createMatrix: () => null,
+      takeMatrixBudget: () => true,
+      verifyMarketplace: null,
       logLevel: "warn",
     }),
     apps,
@@ -86,7 +90,7 @@ before(async () => {
   gateway = await listen(
     buildGateway({
       config: {
-        upstreams: { identity: identityUrl, driver: "http://127.0.0.1:9", ride: rideUrl, "routing-pricing": pricingUrl, payment: "http://127.0.0.1:9" },
+        upstreams: { identity: identityUrl, driver: "http://127.0.0.1:9", ride: rideUrl, "routing-pricing": pricingUrl, payment: "http://127.0.0.1:9", marketplace: "http://127.0.0.1:9" },
         limits: { perIpPerMinute: 10_000, perUserPerMinute: 10_000 },
         upstreamTimeoutMs: 5_000,
         logLevel: "warn",
@@ -94,6 +98,7 @@ before(async () => {
       verifyClerk: createClerkVerifier({ jwtKey: clerk.publicPem, issuer: clerk.issuer }),
       rateLimit: createRedisRateLimiter(redis),
       resolveUser: createUserResolver({ identityOrigin: identityUrl, sign: signInternal, timeoutMs: 3_000 }),
+      resolveDriver: createDriverResolver({ driverOrigin: "http://127.0.0.1:9", sign: signInternal, timeoutMs: 3_000 }),
       signInternal,
     }),
     apps,

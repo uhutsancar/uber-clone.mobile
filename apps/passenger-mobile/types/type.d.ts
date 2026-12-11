@@ -4,37 +4,26 @@ import {
   TouchableOpacityProps,
 } from "react-native";
 
-import type {
-  Driver as ContractDriver,
-  Quote as ContractQuote,
-  Ride as ContractRide,
-} from "@uber-clone/contracts";
+import type { Quote as ContractQuote } from "@uber-clone/contracts";
 
-declare type Driver = ContractDriver;
 declare type Quote = ContractQuote;
-declare type Ride = ContractRide;
 
-declare interface MarkerData {
+declare interface MapPoint {
   latitude: number;
   longitude: number;
-  id: number;
-  title: string;
-  profile_image_url: string;
-  car_image_url: string;
-  car_seats: number;
-  rating: number | string;
-  first_name: string;
-  last_name: string;
-  time?: number;
-  price?: string;
 }
 
 declare interface MapProps {
-  destinationLatitude?: number;
-  destinationLongitude?: number;
-  onDriverTimesCalculated?: (driversWithTimes: MarkerData[]) => void;
-  selectedDriver?: number | null;
-  onMapReady?: () => void;
+  /** Shown as a pickup pin; defaults to the rider's chosen pickup (no pin, the location dot shows it). */
+  pickup?: MapPoint | null;
+  /** Defaults to the chosen destination; null hides it. */
+  dropoff?: MapPoint | null;
+  /** Google encoded polyline of the server quote's route. */
+  routePolyline?: string | null;
+  /** The assigned driver's live position. */
+  driver?: (MapPoint & { headingDeg: number | null; stale: boolean }) | null;
+  /** Anonymous markers of online drivers near the pickup (browse map). */
+  showNearbyDrivers?: boolean;
 }
 
 declare interface ButtonProps extends TouchableOpacityProps {
@@ -107,18 +96,4 @@ declare interface LocationStore {
     longitude: number;
     address: string;
   }) => void;
-}
-
-declare interface DriverStore {
-  drivers: MarkerData[];
-  selectedDriver: number | null;
-  setSelectedDriver: (driverId: number) => void;
-  setDrivers: (drivers: MarkerData[]) => void;
-  clearSelectedDriver: () => void;
-}
-
-declare interface DriverCardProps {
-  item: MarkerData;
-  selected: number | null;
-  setSelected: () => void;
 }

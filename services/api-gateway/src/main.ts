@@ -4,6 +4,7 @@ import { Redis } from "ioredis";
 import { buildGateway } from "./app.ts";
 import { createClerkVerifier } from "./clerk-auth.ts";
 import { loadGatewayConfig } from "./config.ts";
+import { createDriverResolver } from "./driver-resolver.ts";
 import { createRedisRateLimiter } from "./rate-limit.ts";
 import { createUserResolver } from "./user-resolver.ts";
 
@@ -28,6 +29,11 @@ const app = buildGateway({
   rateLimit: createRedisRateLimiter(redis),
   resolveUser: createUserResolver({
     identityOrigin: config.upstreams.identity,
+    sign: signInternal,
+    timeoutMs: config.upstreamTimeoutMs,
+  }),
+  resolveDriver: createDriverResolver({
+    driverOrigin: config.upstreams.driver,
     sign: signInternal,
     timeoutMs: config.upstreamTimeoutMs,
   }),

@@ -5,17 +5,17 @@ import {
   readSecret,
   requireSecret,
   type Env,
-  type ServiceAudience,
 } from "@uber-clone/service-kit";
 
 import type { ClerkAuthConfig } from "./clerk-auth.ts";
+import type { HttpUpstream } from "./routes.ts";
 
 export interface GatewayConfig {
   port: number;
   /** null: no Clerk key configured, authenticated routes fail closed with 503. */
   clerk: ClerkAuthConfig | null;
   internalPrivateJwk: string;
-  upstreams: Record<ServiceAudience, string>;
+  upstreams: Record<HttpUpstream, string>;
   redis: { host: string; port: number; username: string; password: string };
   limits: { perIpPerMinute: number; perUserPerMinute: number };
   upstreamTimeoutMs: number;
@@ -46,6 +46,7 @@ export function loadGatewayConfig(env: Env): GatewayConfig {
       ride: originFromEnv(env, "RIDE_URL"),
       "routing-pricing": originFromEnv(env, "ROUTING_PRICING_URL"),
       payment: originFromEnv(env, "PAYMENT_URL"),
+      marketplace: originFromEnv(env, "MARKETPLACE_URL"),
     },
     redis: {
       host: env.REDIS_HOST?.trim() || "redis",

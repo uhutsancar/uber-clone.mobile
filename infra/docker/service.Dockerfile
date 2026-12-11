@@ -10,17 +10,21 @@ FROM ${NODE_IMAGE} AS manifests
 WORKDIR /app
 COPY package.json package-lock.json tsconfig.server.json ./
 COPY apps/passenger-mobile/package.json apps/passenger-mobile/
+COPY apps/driver-mobile/package.json apps/driver-mobile/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/api-client/package.json packages/api-client/
 COPY packages/db/package.json packages/db/
 COPY packages/service-kit/package.json packages/service-kit/
 COPY packages/kafka/package.json packages/kafka/
+COPY packages/geo/package.json packages/geo/
 COPY services/api-gateway/package.json services/api-gateway/
 COPY services/identity/package.json services/identity/
 COPY services/driver/package.json services/driver/
 COPY services/routing-pricing/package.json services/routing-pricing/
 COPY services/ride/package.json services/ride/
 COPY services/payment/package.json services/payment/
+COPY services/marketplace/package.json services/marketplace/
+COPY services/realtime/package.json services/realtime/
 COPY tools/infra-smoke/package.json tools/infra-smoke/
 COPY tests/integration/package.json tests/integration/
 
@@ -29,7 +33,8 @@ ARG WORKSPACE
 RUN test -n "$WORKSPACE" \
  && npm ci --workspace "$WORKSPACE" --include-workspace-root=false --omit=dev --no-audit --no-fund \
  && mkdir -p services/api-gateway/node_modules services/identity/node_modules services/driver/node_modules \
-             services/routing-pricing/node_modules services/ride/node_modules services/payment/node_modules
+             services/routing-pricing/node_modules services/ride/node_modules services/payment/node_modules \
+             services/marketplace/node_modules services/realtime/node_modules packages/geo/node_modules
 
 FROM ${NODE_IMAGE} AS runtime
 ARG SERVICE_DIR
@@ -45,6 +50,8 @@ COPY packages/service-kit/package.json packages/service-kit/
 COPY packages/service-kit/src packages/service-kit/src
 COPY packages/kafka/package.json packages/kafka/
 COPY packages/kafka/src packages/kafka/src
+COPY packages/geo/package.json packages/geo/
+COPY packages/geo/src packages/geo/src
 COPY ${SERVICE_DIR}/package.json ${SERVICE_DIR}/
 COPY ${SERVICE_DIR}/src ${SERVICE_DIR}/src
 ENV SERVICE_DIR=${SERVICE_DIR}
@@ -61,7 +68,10 @@ COPY packages/db/migrations packages/db/migrations
 COPY packages/service-kit packages/service-kit
 COPY packages/kafka/src packages/kafka/src
 COPY packages/kafka/tsconfig.json packages/kafka/
+COPY packages/geo/src packages/geo/src
+COPY packages/geo/test packages/geo/test
+COPY packages/geo/tsconfig.json packages/geo/
 COPY services services
 COPY tests/integration tests/integration
 USER node
-CMD ["sh", "-c", "set -e; for p in packages/service-kit packages/kafka services/api-gateway services/identity services/driver services/routing-pricing services/ride services/payment tests/integration; do npx tsc --noEmit -p $p/tsconfig.json; echo \"typecheck ok: $p\"; done; node --test --test-concurrency=1 'packages/service-kit/test/*.test.ts' 'services/*/test/*.test.ts' 'tests/integration/test/*.test.ts'"]
+CMD ["sh", "-c", "set -e; for p in packages/service-kit packages/kafka packages/geo services/api-gateway services/identity services/driver services/routing-pricing services/ride services/payment services/marketplace services/realtime tests/integration; do npx tsc --noEmit -p $p/tsconfig.json; echo \"typecheck ok: $p\"; done; node --test --test-concurrency=1 --test-timeout=180000 'packages/service-kit/test/*.test.ts' 'packages/geo/test/*.test.ts' 'services/*/test/*.test.ts' 'tests/integration/test/*.test.ts'"]

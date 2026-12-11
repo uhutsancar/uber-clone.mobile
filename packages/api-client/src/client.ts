@@ -1,22 +1,35 @@
 import {
   ApiErrorSchema,
-  DriverSchema,
+  CurrentOfferSchema,
+  DriverCurrentRideSchema,
+  DriverProfileSchema,
+  DriverRideHistoryPageSchema,
+  DriverRideSchema,
+  LocationBatchResultSchema,
   MeSchema,
+  NearbyDriversSchema,
   PaymentPreparingSchema,
   PaymentSessionSchema,
   PaymentStatusSchema,
   QuoteSchema,
+  RealtimeTicketSchema,
   RideDetailsSchema,
-  RideSchema,
-  listResponse,
-  type Driver,
+  RideHistoryPageSchema,
+  type DriverOffer,
+  type DriverProfile,
+  type DriverRide,
+  type DriverRideHistoryPage,
+  type LocationBatch,
+  type LocationBatchResult,
   type Me,
+  type NearbyDrivers,
   type PaymentSession,
   type PaymentStatus,
   type Quote,
   type QuoteRequest,
-  type Ride,
+  type RealtimeTicket,
   type RideDetails,
+  type RideHistoryPage,
 } from "@uber-clone/contracts";
 import type { z } from "zod";
 
@@ -42,9 +55,7 @@ export class ApiError extends Error {
 }
 
 export interface ApiClientOptions {
-  /** Origin of the legacy Expo API routes. Empty means same origin (the Expo dev server in development). */
-  baseUrl?: string;
-  /** Origin of the API gateway (`/v1/*`). Empty: the v1 calls fail with ApiError(null) without a request. */
+  /** Origin of the API gateway (`/v1/*`). Empty: every call fails with ApiError(null) without a request. */
   gatewayUrl?: string;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
@@ -69,13 +80,10 @@ const retryAfter = (response: Response) => {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
 };
 
-export function createApiClient({
-  baseUrl = "",
-  gatewayUrl = "",
-  timeoutMs = DEFAULT_TIMEOUT_MS,
-  fetchImpl = fetch,
-}: ApiClientOptions = {}) {
-  const origin = baseUrl.replace(/\/$/, "");
+/** Driver trip steps (POST /v1/driver/rides/:rideId/<step>). */
+export type DriverRideStep = "arriving" | "arrived" | "start" | "complete";
+
+export function createApiClient({ gatewayUrl = "", timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = fetch }: ApiClientOptions = {}) {
   const gateway = gatewayUrl.replace(/\/$/, "");
 
   /** One request with a timeout; the caller's abort is reported as a network failure, not a timeout. */
@@ -137,19 +145,13 @@ export function createApiClient({
   }
 
   const ridePath = (rideId: string) => `/v1/rides/${encodeURIComponent(rideId)}`;
+  const page = (limit: number, cursor?: string) => new URLSearchParams({ limit: String(limit), ...(cursor ? { cursor } : {}) }).toString();
+  const call = <S extends z.ZodType>(path: string, sessionToken: string, schema: S, options: RequestOptions = {}) => {
+    const { url, options: withAuth } = v1(path, sessionToken, options);
+    return getJson(url, schema, withAuth);
+  };
 
   return {
-    /** Legacy `GET /(api)/driver`. */
-    async listDrivers(signal?: AbortSignal): Promise<Driver[]> {
-      const body = await getJson(`${origin}/(api)/driver`, listResponse(DriverSchema), { signal });
-      return body.data;
-    },
-
-    /** Legacy `GET /(api)/ride/:userId`. */
-    async listUserRides(userId: string, signal?: AbortSignal): Promise<Ride[]> {
-      const body = await getJson(`${origin}/(api)/ride/${encodeURIComponent(userId)}`, listResponse(RideSchema), { signal });
-      return body.data;
-    },
 
     /**
      * `GET /v1/me` with the Clerk session token. The first call registers the
@@ -212,6 +214,73 @@ export function createApiClient({
     async getPaymentStatus(sessionToken: string, rideId: string, signal?: AbortSignal): Promise<PaymentStatus> {
       const { url, options } = v1(`${ridePath(rideId)}/payment-status`, sessionToken, { signal });
       return getJson(url, PaymentStatusSchema, options);
+    },
+
+    /** `GET /v1/me/rides`: the rider's trips, newest first (keyset cursor). */
+    listMyRides(sessionToken: string, query: { limit?: number; cursor?: string } = {}, signal?: AbortSignal): Promise<RideHistoryPage> {
+      return call(`/v1/me/rides?${page(query.limit ?? 10, query.cursor)}`, sessionToken, RideHistoryPageSchema, { signal });
+    },
+
+    /** `GET /v1/nearby-drivers`: anonymous, ~50 m quantized markers for the browse map (never driver ids). */
+    nearbyDrivers(sessionToken: string, at: { lat: number; lon: number }, signal?: AbortSignal): Promise<NearbyDrivers> {
+      const query = new URLSearchParams({ lat: at.lat.toFixed(5), lon: at.lon.toFixed(5) }).toString();
+      return call(`/v1/nearby-drivers?${query}`, sessionToken, NearbyDriversSchema, { signal });
+    },
+
+    /** `POST /v1/realtime/ticket`: a 30 s, single-use socket credential (one per connect, never the Clerk token). */
+    realtimeTicket(sessionToken: string, signal?: AbortSignal): Promise<RealtimeTicket> {
+      return call("/v1/realtime/ticket", sessionToken, RealtimeTicketSchema, { method: "POST", json: {}, signal });
+    },
+
+    // --- driver app ---
+
+    /** `GET /v1/driver/me`: eligibility, online state, version and the current GPS session. */
+    getDriverProfile(sessionToken: string, signal?: AbortSignal): Promise<DriverProfile> {
+      return call("/v1/driver/me", sessionToken, DriverProfileSchema, { signal });
+    },
+
+    /** `POST /v1/driver/online|offline` with the profile version the driver saw. */
+    setDriverOnline(sessionToken: string, online: boolean, expectedVersion?: number, signal?: AbortSignal): Promise<DriverProfile> {
+      return call(`/v1/driver/${online ? "online" : "offline"}`, sessionToken, DriverProfileSchema, {
+        method: "POST",
+        json: expectedVersion === undefined ? {} : { expectedVersion },
+        signal,
+      });
+    },
+
+    /** `POST /v1/driver/location/batch`: answered after the broker acknowledged the accepted fixes. */
+    uploadLocations(sessionToken: string, batch: LocationBatch, signal?: AbortSignal): Promise<LocationBatchResult> {
+      return call("/v1/driver/location/batch", sessionToken, LocationBatchResultSchema, { method: "POST", json: batch, signal });
+    },
+
+    async currentOffer(sessionToken: string, signal?: AbortSignal): Promise<DriverOffer | null> {
+      return (await call("/v1/driver/offers/current", sessionToken, CurrentOfferSchema, { signal })).offer;
+    },
+
+    /** Accept or reject with the offer's fencing token (a newer hold of the ride has another one). */
+    respondToOffer(sessionToken: string, offerId: string, action: "accept" | "reject", fencingToken: number, signal?: AbortSignal): Promise<DriverRide> {
+      return call(`/v1/driver/offers/${encodeURIComponent(offerId)}/${action}`, sessionToken, DriverRideSchema, {
+        method: "POST",
+        json: { fencingToken },
+        signal,
+      });
+    },
+
+    async currentDriverRide(sessionToken: string, signal?: AbortSignal): Promise<DriverRide | null> {
+      return (await call("/v1/driver/rides/current", sessionToken, DriverCurrentRideSchema, { signal })).ride;
+    },
+
+    listDriverRides(sessionToken: string, query: { limit?: number; cursor?: string } = {}, signal?: AbortSignal): Promise<DriverRideHistoryPage> {
+      return call(`/v1/driver/rides?${page(query.limit ?? 10, query.cursor)}`, sessionToken, DriverRideHistoryPageSchema, { signal });
+    },
+
+    /** Moves the trip forward; expectedVersion makes a stale screen fail with version_conflict instead of skipping a step. */
+    advanceDriverRide(sessionToken: string, rideId: string, step: DriverRideStep, expectedVersion?: number, signal?: AbortSignal): Promise<DriverRide> {
+      return call(`/v1/driver/rides/${encodeURIComponent(rideId)}/${step}`, sessionToken, DriverRideSchema, {
+        method: "POST",
+        json: expectedVersion === undefined ? {} : { expectedVersion },
+        signal,
+      });
     },
   };
 }

@@ -3,75 +3,128 @@ import { test } from "node:test";
 
 import { ApiError, createApiClient } from "./client.ts";
 
-const driver = {
-  id: 1,
-  first_name: "A",
-  last_name: "B",
-  profile_image_url: "p",
-  car_image_url: "c",
-  car_seats: "4",
-  rating: "4.50",
-};
+const GATEWAY = "https://gateway.example.test";
+const ASSIGNED_RIDE_ID = "0190f5d2-7b9a-7cc1-9f43-5e2d4a6b8c10";
+const OFFER_ID = "0190f5d2-7b9a-7cc1-9f43-5e2d4a6b8c11";
+const NOW = "2026-12-11T10:00:00.000Z";
 
 const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
-test("listDrivers calls the legacy route on the configured origin and parses the contract", async () => {
-  let calledUrl = "";
+/** A client whose fetch records each call and answers with `reply`. */
+function recordingClient(reply: (url: string, init: RequestInit | undefined) => Response, options: { timeoutMs?: number } = {}) {
+  const calls: { url: string; method: string; auth: string | null; body: unknown }[] = [];
   const api = createApiClient({
-    baseUrl: "https://api.example.test/",
-    fetchImpl: async (input) => {
-      calledUrl = String(input);
-      return jsonResponse({ data: [driver] });
+    gatewayUrl: `${GATEWAY}/`,
+    ...options,
+    fetchImpl: async (input, init) => {
+      const headers = new Headers(init?.headers);
+      calls.push({ url: String(input), method: init?.method ?? "GET", auth: headers.get("authorization"), body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      return reply(String(input), init);
     },
   });
-  const drivers = await api.listDrivers();
-  assert.equal(calledUrl, "https://api.example.test/(api)/driver");
-  assert.equal(drivers[0].car_seats, 4);
+  return { api, calls };
+}
+
+const place = { lat: 40.2, lon: 29.06, address: null };
+const driverRide = {
+  rideId: ASSIGNED_RIDE_ID,
+  state: "DRIVER_ASSIGNED",
+  version: 4,
+  category: "STANDARD",
+  pickup: place,
+  dropoff: place,
+  amountMinor: 24500,
+  currency: "TRY",
+  paymentState: "AUTHORIZED",
+  createdAt: NOW,
+  updatedAt: NOW,
+  completedAt: null,
+};
+
+test("nearby drivers: coordinates in the query, anonymous markers parsed", async () => {
+  const { api, calls } = recordingClient(() =>
+    jsonResponse({ status: "ok", drivers: [{ markerId: "abcdefgh12345678", lat: 40.2, lon: 29.06, headingDeg: 90, ageSec: 3 }], serverTime: NOW }),
+  );
+  const result = await api.nearbyDrivers("tok", { lat: 40.2000049, lon: 29.06 });
+  assert.equal(calls[0]!.url, `${GATEWAY}/v1/nearby-drivers?lat=40.20000&lon=29.06000`);
+  assert.equal(calls[0]!.auth, "Bearer tok");
+  assert.equal(result.drivers[0]!.markerId, "abcdefgh12345678");
 });
 
-test("listUserRides encodes the user id", async () => {
-  let calledUrl = "";
-  const api = createApiClient({
-    fetchImpl: async (input) => {
-      calledUrl = String(input);
-      return jsonResponse({ data: [] });
-    },
-  });
-  await api.listUserRides("user/../x");
-  assert.equal(calledUrl, "/(api)/ride/user%2F..%2Fx");
+test("ride history and driver history use the keyset cursor", async () => {
+  const { api, calls } = recordingClient((url) => jsonResponse(url.includes("/driver/") ? { items: [driverRide], nextCursor: null } : { items: [], nextCursor: "c2" }));
+  assert.equal((await api.listMyRides("tok", { limit: 5, cursor: "c1" })).nextCursor, "c2");
+  assert.equal(calls[0]!.url, `${GATEWAY}/v1/me/rides?limit=5&cursor=c1`);
+  assert.equal((await api.listDriverRides("tok")).items[0]!.state, "DRIVER_ASSIGNED");
+  assert.equal(calls[1]!.url, `${GATEWAY}/v1/driver/rides?limit=10`);
+});
+
+test("offers: accept and reject send only the fencing token; ids are path-encoded", async () => {
+  const { api, calls } = recordingClient(() => jsonResponse(driverRide));
+  await api.respondToOffer("tok", OFFER_ID, "accept", 7);
+  assert.deepEqual(calls[0], { url: `${GATEWAY}/v1/driver/offers/${OFFER_ID}/accept`, method: "POST", auth: "Bearer tok", body: { fencingToken: 7 } });
+  await api.respondToOffer("tok", "a/../b", "reject", 7);
+  assert.equal(calls[1]!.url, `${GATEWAY}/v1/driver/offers/a%2F..%2Fb/reject`);
+  await api.advanceDriverRide("tok", ASSIGNED_RIDE_ID, "arrived", 4);
+  assert.deepEqual(calls[2]!.body, { expectedVersion: 4 });
+});
+
+test("driver availability, GPS upload and the realtime ticket", async () => {
+  const profile = { driverId: ASSIGNED_RIDE_ID, eligibility: "ELIGIBLE", online: true, version: 3, vehicle: { category: "STANDARD", seats: 4 }, session: { sessionId: OFFER_ID, generation: 2 } };
+  const { api, calls } = recordingClient((url) =>
+    url.endsWith("/location/batch")
+      ? jsonResponse({ accepted: 1, highestSequence: 9, rejected: [], durability: "kafka_acked", serverTime: NOW })
+      : url.endsWith("/realtime/ticket")
+        ? jsonResponse({ ticket: "t.k.n", expiresAt: NOW }, 201)
+        : jsonResponse(profile),
+  );
+  assert.equal((await api.setDriverOnline("tok", true, 2)).session?.generation, 2);
+  assert.deepEqual(calls[0]!.body, { expectedVersion: 2 });
+  const batch = { sessionId: OFFER_ID, points: [{ eventId: ASSIGNED_RIDE_ID, sequence: 9, observedAt: NOW, latitude: 40.2, longitude: 29.06, accuracyM: 5 }] };
+  assert.equal((await api.uploadLocations("tok", batch)).durability, "kafka_acked");
+  assert.deepEqual(calls[1]!.body, batch);
+  assert.equal((await api.realtimeTicket("tok")).ticket, "t.k.n");
+});
+
+test("current offer and current ride unwrap null", async () => {
+  const { api } = recordingClient(() => jsonResponse({ offer: null, ride: null }));
+  assert.equal(await api.currentOffer("tok"), null);
+  assert.equal(await api.currentDriverRide("tok"), null);
 });
 
 test("HTTP errors surface as ApiError with the status", async () => {
-  const api = createApiClient({ fetchImpl: async () => jsonResponse({ error: "boom" }, 500) });
-  await assert.rejects(api.listDrivers(), (err: unknown) => err instanceof ApiError && err.status === 500);
+  const { api } = recordingClient(() => jsonResponse({ error: "boom" }, 500));
+  await assert.rejects(api.listMyRides("tok"), (err: unknown) => err instanceof ApiError && err.status === 500);
 });
 
 test("a body that breaks the contract is rejected instead of reaching the UI", async () => {
-  const api = createApiClient({ fetchImpl: async () => jsonResponse({ data: [{ id: 1 }] }) });
-  await assert.rejects(api.listDrivers(), /expected contract/);
+  const { api } = recordingClient(() => jsonResponse({ status: "ok", drivers: [{ driverId: "x" }], serverTime: NOW }));
+  await assert.rejects(api.nearbyDrivers("tok", { lat: 1, lon: 2 }), /expected contract/);
 });
 
 test("a request that never answers times out", async () => {
   const api = createApiClient({
+    gatewayUrl: GATEWAY,
     timeoutMs: 20,
     fetchImpl: (_input, init) =>
       new Promise((_resolve, reject) => {
         init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
       }),
   });
-  await assert.rejects(api.listDrivers(), /timed out after 20 ms/);
+  await assert.rejects(api.listMyRides("tok"), /timed out after 20 ms/);
 });
 
 test("a caller abort is reported as a network failure, not a timeout", async () => {
   const controller = new AbortController();
   const api = createApiClient({
+    gatewayUrl: GATEWAY,
     fetchImpl: (_input, init) =>
       new Promise((_resolve, reject) => {
         init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
       }),
   });
-  const pending = api.listDrivers(controller.signal);
+  const pending = api.listMyRides("tok", {}, controller.signal);
   controller.abort();
   await assert.rejects(pending, /Network request failed/);
 });

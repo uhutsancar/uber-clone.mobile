@@ -1,0 +1,30 @@
+{
+  "name": "@uber-clone/marketplace",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Marketplace deploy unit with two domains: Location (GPS ingestion, Redis GEO live index, S2/H3, nearby search; owns the location schema) and Dispatch (durable matching jobs, ETA ranking, reservations through the ride service; owns the dispatch schema).",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test \"test/*.test.ts\""
+  },
+  "dependencies": {
+    "@uber-clone/contracts": "*",
+    "@uber-clone/db": "*",
+    "@uber-clone/geo": "*",
+    "@uber-clone/kafka": "*",
+    "@uber-clone/service-kit": "*",
+    "fastify": "^5.12.8",
+    "ioredis": "^6.1.1",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "~24.2.1",
+    "@types/pg": "^8.23.1",
+    "typescript": "~6.0.3"
+  }
+}

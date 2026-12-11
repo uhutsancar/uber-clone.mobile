@@ -18,6 +18,7 @@ import CustomButton from "@/components/CustomButton";
 import InputField from "@/components/InputField";
 import OAuth from "@/components/OAuth";
 import { icons, images } from "@/constants";
+import { logUnexpectedAuthError } from "@/lib/auth";
 
 const getErrorMessage = (error: any) =>
   error?.errors?.[0]?.longMessage ||
@@ -70,7 +71,7 @@ const SignUp = () => {
         state: "pending",
       }));
     } catch (error: any) {
-      console.error("Sign up error:", error);
+      logUnexpectedAuthError("Sign up error", error);
       Alert.alert("Error", getErrorMessage(error));
     } finally {
       setIsSubmitting(false);
@@ -105,7 +106,7 @@ const SignUp = () => {
         state: "success",
       }));
     } catch (error: any) {
-      console.error("Verification error:", error);
+      logUnexpectedAuthError("Verification error", error);
       setVerification((current) => ({
         ...current,
         error: getErrorMessage(error),

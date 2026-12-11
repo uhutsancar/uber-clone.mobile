@@ -32,6 +32,8 @@ export default function Layout() {
 
   return (
     <Tabs
+      // Back from another tab returns to the anchor (home).
+      backBehavior="initialRoute"
       screenOptions={{
         headerShown: false,
         tabBarActiveTintColor: "white",

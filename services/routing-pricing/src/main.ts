@@ -3,6 +3,8 @@ import { createKafka, createOutboxRelay, kafkaBrokersFromEnv } from "@uber-clone
 import { createInternalTokenVerifier, intFromEnv, readSecret, requireSecret, startService } from "@uber-clone/service-kit";
 
 import { createQuoteService } from "./application/quotes.ts";
+import { createElementBudget } from "./domain/route.ts";
+import { createGoogleRouteMatrixProvider } from "./infrastructure/google-route-matrix.ts";
 import { createGoogleRoutesProvider } from "./infrastructure/google-routes.ts";
 import { buildRoutingPricingApp } from "./presentation/http.ts";
 
@@ -10,17 +12,24 @@ const env = process.env;
 const pool = createPool(loadDbConfig(env, { applicationName: "routing-pricing", poolMax: 10 }));
 // Server-only Routes key, separate from the mobile Maps key. Without it new quotes fail closed (503).
 const routesKey = readSecret(env, "GOOGLE_ROUTES_API_KEY");
+const routesTimeoutMs = intFromEnv(env, "ROUTES_TIMEOUT_MS", 3_000, 500, 10_000);
+const marketplaceKey = readSecret(env, "MARKETPLACE_SERVICE_PUBLIC_JWK");
+const matrixBudget = createElementBudget(intFromEnv(env, "ROUTE_MATRIX_ELEMENTS_PER_MINUTE", 300, 1, 100_000));
 
 const app = buildRoutingPricingApp({
   createQuotes: (log) =>
     createQuoteService({
       pool,
       routes: routesKey
-        ? createGoogleRoutesProvider({ apiKey: routesKey, timeoutMs: intFromEnv(env, "ROUTES_TIMEOUT_MS", 3_000, 500, 10_000), log })
+        ? createGoogleRoutesProvider({ apiKey: routesKey, timeoutMs: routesTimeoutMs, log })
         : null,
       ttlSeconds: intFromEnv(env, "QUOTE_TTL_SECONDS", 120, 30, 900),
     }),
   verifyInternal: await createInternalTokenVerifier(requireSecret(env, "INTERNAL_TOKEN_PUBLIC_JWK"), "routing-pricing"),
+  createMatrix: (log) =>
+    routesKey ? createGoogleRouteMatrixProvider({ apiKey: routesKey, timeoutMs: intFromEnv(env, "ROUTE_MATRIX_TIMEOUT_MS", 1_500, 300, 5_000), log }) : null,
+  takeMatrixBudget: (elements) => matrixBudget.take(elements),
+  verifyMarketplace: marketplaceKey ? await createInternalTokenVerifier(marketplaceKey, "routing-pricing", "marketplace") : null,
   ready: async () => {
     // Not ready until migration 0008 (quote details) is applied.
     const { rows } = await pool.query(
@@ -30,7 +39,7 @@ const app = buildRoutingPricingApp({
   },
   logLevel: env.LOG_LEVEL,
 });
-if (!routesKey) app.log.warn("GOOGLE_ROUTES_API_KEY is not set: POST /v1/quotes answers 503");
+if (!routesKey) app.log.warn("GOOGLE_ROUTES_API_KEY is not set: POST /v1/quotes and the route matrix answer 503");
 
 const relay = createOutboxRelay({ kafka: createKafka(kafkaBrokersFromEnv(env), "routing-pricing"), pool, schema: "pricing", log: app.log });
 relay.start();

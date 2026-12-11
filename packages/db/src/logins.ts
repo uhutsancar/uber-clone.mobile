@@ -17,6 +17,9 @@ export const SERVICE_LOGINS = {
   ride: { envName: "RIDE_DATABASE_URL", domainRole: "uber_rides_rw" },
   pricing: { envName: "PRICING_DATABASE_URL", domainRole: "uber_pricing_rw" },
   payment: { envName: "PAYMENT_DATABASE_URL", domainRole: "uber_payments_rw" },
+  // The marketplace deploy unit holds two logins: one per domain it contains.
+  location: { envName: "LOCATION_DATABASE_URL", domainRole: "uber_location_rw" },
+  dispatch: { envName: "DISPATCH_DATABASE_URL", domainRole: "uber_dispatch_rw" },
 } as const;
 
 export type ServiceName = keyof typeof SERVICE_LOGINS;

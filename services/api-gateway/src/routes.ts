@@ -1,15 +1,26 @@
 import {
   CancelRideSchema,
   CreateRideSchema,
+  CurrentOfferSchema,
   DriverAvailabilityCommandSchema,
+  DriverCurrentRideSchema,
   DriverProfileSchema,
+  DriverRideCommandSchema,
+  DriverRideHistoryPageSchema,
+  DriverRideSchema,
+  LocationBatchResultSchema,
+  LocationBatchSchema,
   MeSchema,
+  NearbyDriversSchema,
+  NearbyQuerySchema,
+  OfferResponseSchema,
   PaymentPreparingSchema,
   PaymentSessionRequestSchema,
   PaymentSessionSchema,
   PaymentStatusSchema,
   QuoteRequestSchema,
   QuoteSchema,
+  RealtimeTicketSchema,
   RideDetailsSchema,
   RideHistoryPageSchema,
   RideHistoryQuerySchema,
@@ -17,13 +28,19 @@ import {
 import type { InternalScope, ServiceAudience } from "@uber-clone/service-kit";
 import { z } from "zod";
 
+/** Services the gateway proxies HTTP to (realtime is reached by socket with a gateway ticket). */
+export type HttpUpstream = Exclude<ServiceAudience, "realtime">;
+
 export interface GatewayRoute {
   method: "GET" | "POST";
   /** `:name` segments are UUIDs; anything else is a 404 before any upstream call. */
   path: string;
-  upstream: ServiceAudience;
+  /** "gateway": answered by the gateway itself (realtime ticket). */
+  upstream: HttpUpstream | "gateway";
   /** user: Clerk session + active local user. webhook: no JWT; the owner service verifies the provider signature. */
   auth: "user" | "webhook";
+  /** driver: the gateway resolves the user's fleet driver id and signs it in (403 for non-drivers). */
+  actor?: "driver";
   summary: string;
   request?: z.ZodType;
   /** Query keys passed upstream (the owner service validates them); others are dropped. */
@@ -89,6 +106,88 @@ export const ROUTES: readonly GatewayRoute[] = [
     summary: "Go offline; optional expectedVersion; idempotent.",
     request: DriverAvailabilityCommandSchema,
     response: DriverProfileSchema,
+  },
+  {
+    method: "POST",
+    path: "/v1/driver/location/batch",
+    upstream: "marketplace",
+    auth: "user",
+    actor: "driver",
+    summary:
+      "Driver GPS fallback upload (1-50 fixes of the current online session). Answered after Kafka acknowledged the fixes; 503 keeps them on the device.",
+    request: LocationBatchSchema,
+    response: LocationBatchResultSchema,
+    bodyLimit: 32 * 1024,
+  },
+  {
+    method: "GET",
+    path: "/v1/driver/offers/current",
+    upstream: "ride",
+    auth: "user",
+    actor: "driver",
+    summary: "The driver's pending offer (null when none): ride, fare, pickup estimate, fencing token and expiry.",
+    response: CurrentOfferSchema,
+  },
+  ...(["accept", "reject"] as const).map(
+    (action): GatewayRoute => ({
+      method: "POST",
+      path: `/v1/driver/offers/:offerId/${action}`,
+      upstream: "ride",
+      auth: "user",
+      actor: "driver",
+      summary: `${action === "accept" ? "Accept" : "Reject"} an own pending offer with its fencing token (409 when it expired or was replaced).`,
+      request: OfferResponseSchema,
+      response: DriverRideSchema,
+    }),
+  ),
+  {
+    method: "GET",
+    path: "/v1/driver/rides/current",
+    upstream: "ride",
+    auth: "user",
+    actor: "driver",
+    summary: "The driver's accepted trip (assigned .. in progress), or null.",
+    response: DriverCurrentRideSchema,
+  },
+  {
+    method: "GET",
+    path: "/v1/driver/rides",
+    upstream: "ride",
+    auth: "user",
+    actor: "driver",
+    summary: "The driver's trips and fares, newest first (keyset cursor, limit <= 50).",
+    query: RideHistoryQuerySchema,
+    response: DriverRideHistoryPageSchema,
+  },
+  ...(["arriving", "arrived", "start", "complete"] as const).map(
+    (action): GatewayRoute => ({
+      method: "POST",
+      path: `/v1/driver/rides/:rideId/${action}`,
+      upstream: "ride",
+      auth: "user",
+      actor: "driver",
+      summary: `Trip step "${action}" by the assigned driver (versioned; start needs an authorized payment).`,
+      request: DriverRideCommandSchema,
+      response: DriverRideSchema,
+    }),
+  ),
+  {
+    method: "GET",
+    path: "/v1/nearby-drivers",
+    upstream: "marketplace",
+    auth: "user",
+    summary: "Fresh available drivers near a point for the map: at most 20 anonymous, ~50 m quantized markers (503 while the index rebuilds).",
+    query: NearbyQuerySchema,
+    response: NearbyDriversSchema,
+  },
+  {
+    method: "POST",
+    path: "/v1/realtime/ticket",
+    upstream: "gateway",
+    auth: "user",
+    summary: "Single-use 30 s ticket for the realtime socket handshake (never the Clerk token).",
+    response: RealtimeTicketSchema,
+    status: 201,
   },
   {
     method: "POST",

@@ -13,13 +13,17 @@
     "@uber-clone/contracts": "*",
     "@uber-clone/db": "*",
     "@uber-clone/driver": "*",
+    "@uber-clone/geo": "*",
     "@uber-clone/identity": "*",
     "@uber-clone/kafka": "*",
+    "@uber-clone/marketplace": "*",
     "@uber-clone/payment": "*",
+    "@uber-clone/realtime": "*",
     "@uber-clone/ride": "*",
     "@uber-clone/routing-pricing": "*",
     "@uber-clone/service-kit": "*",
     "ioredis": "^6.1.1",
+    "socket.io-client": "^4.8.4",
     "stripe": "^23.3.0"
   },
   "devDependencies": {

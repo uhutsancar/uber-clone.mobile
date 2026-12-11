@@ -17,6 +17,7 @@ import CustomButton from "@/components/CustomButton";
 import InputField from "@/components/InputField";
 import OAuth from "@/components/OAuth";
 import { icons, images } from "@/constants";
+import { logUnexpectedAuthError } from "@/lib/auth";
 
 const getErrorMessage = (error: any) =>
   error?.errors?.[0]?.longMessage ||
@@ -62,7 +63,7 @@ const SignIn = () => {
         Alert.alert("Error", "Log in failed. Please try again.");
       }
     } catch (error: any) {
-      console.error("Sign in error:", error);
+      logUnexpectedAuthError("Sign in error", error);
       Alert.alert("Error", getErrorMessage(error));
     } finally {
       setIsSubmitting(false);

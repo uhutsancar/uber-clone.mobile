@@ -3,12 +3,14 @@ import {
   HttpError,
   createServiceApp,
   parseBody,
+  requireInternalAuth,
   requireUser,
   type InternalTokenVerifier,
 } from "@uber-clone/service-kit";
+import { z } from "zod";
 
 import type { DriverService } from "../application/drivers.ts";
-import type { Driver } from "../domain/driver.ts";
+import { currentSession, type Driver } from "../domain/driver.ts";
 
 export interface DriverAppDeps {
   drivers: DriverService;
@@ -32,6 +34,7 @@ const toProfile = (driver: Driver) =>
     online: driver.online,
     version: driver.version,
     vehicle: driver.vehicle,
+    session: currentSession(driver),
   });
 
 export function buildDriverApp(deps: DriverAppDeps) {
@@ -43,6 +46,15 @@ export function buildDriverApp(deps: DriverAppDeps) {
     const driver = await deps.drivers.profile(userId);
     if (!driver) throw NOT_A_DRIVER();
     return toProfile(driver);
+  });
+
+  // Gateway -> driver: user id -> driver id for driver routes (scope drivers:resolve, no user token).
+  app.post("/internal/v1/drivers/resolve", async (request) => {
+    await requireInternalAuth(request, deps.verifyInternal, "drivers:resolve");
+    const { userId } = parseBody(z.strictObject({ userId: z.uuid() }), request.body ?? {});
+    const driverId = await deps.drivers.resolve(userId);
+    if (!driverId) throw NOT_A_DRIVER();
+    return { driverId };
   });
 
   for (const [path, online] of [["/v1/driver/online", true], ["/v1/driver/offline", false]] as const) {

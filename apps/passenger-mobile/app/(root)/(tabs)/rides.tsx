@@ -1,19 +1,22 @@
-import { useUser } from "@clerk/clerk-expo";
 import { ActivityIndicator, FlatList, Image, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import RideCard from "@/components/RideCard";
 import { images } from "@/constants";
-import { useUserRides } from "@/lib/api";
+import { useMyRides } from "@/lib/api";
 
 const Rides = () => {
-  const { user } = useUser();
-
   const {
-    data: recentRides,
+    data: ridePages,
     isLoading: loading,
     isError: ridesUnavailable,
-  } = useUserRides(user?.id);
+    hasNextPage,
+    isFetchingNextPage,
+    fetchNextPage,
+    refetch,
+    isRefetching,
+  } = useMyRides(10);
+  const rides = ridePages?.pages.flatMap((page) => page.items);
 
   return (
     <SafeAreaView
@@ -21,9 +24,18 @@ const Rides = () => {
       edges={["top", "left", "right"]}
     >
       <FlatList
-        data={recentRides}
+        data={rides}
         renderItem={({ item }) => <RideCard ride={item} />}
-        keyExtractor={(item, index) => index.toString()}
+        keyExtractor={(item) => item.rideId}
+        onEndReached={() => {
+          if (hasNextPage && !isFetchingNextPage) void fetchNextPage();
+        }}
+        onEndReachedThreshold={0.5}
+        refreshing={isRefetching}
+        onRefresh={() => void refetch()}
+        ListFooterComponent={
+          isFetchingNextPage ? <ActivityIndicator className="py-4" size="small" color="#000" /> : undefined
+        }
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{
           alignSelf: "center",

@@ -27,13 +27,15 @@ export interface RideRecord {
   position: string;
   /** Projection of the payment service's state (payments.lifecycle.v1); null until the first payment event. */
   payment: { id: string; state: PaymentState; version: number; authorizedUntil: Date | null } | null;
+  /** When the paid ride entered SEARCHING (start of the dispatch deadline). */
+  searchStartedAt: Date | null;
 }
 
 const COLUMNS = `id, rider_id, quote_id, state, version::text AS version, region_id, category,
   pickup_lat, pickup_lon, pickup_address, dropoff_lat, dropoff_lon, dropoff_address, assigned_driver_id,
   amount_minor::text AS amount_minor, currency, created_at, updated_at, completed_at,
   to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS position,
-  payment_id, payment_state, payment_version::text AS payment_version, payment_authorized_until`;
+  payment_id, payment_state, payment_version::text AS payment_version, payment_authorized_until, search_started_at`;
 
 const toRide = (row: Record<string, any>): RideRecord => ({
   id: row.id,
@@ -55,6 +57,7 @@ const toRide = (row: Record<string, any>): RideRecord => ({
   payment: row.payment_id
     ? { id: row.payment_id, state: row.payment_state, version: Number(row.payment_version), authorizedUntil: row.payment_authorized_until }
     : null,
+  searchStartedAt: row.search_started_at,
 });
 
 /** `forUpdate` serialises every command on one ride (row lock, then version check). */
@@ -120,6 +123,7 @@ export async function transition(
     `UPDATE rides.rides
      SET state = $2, version = version + 1, updated_at = now(),
          assigned_driver_id = COALESCE($3, assigned_driver_id),
+         search_started_at = CASE WHEN $2 = 'SEARCHING' AND search_started_at IS NULL THEN now() ELSE search_started_at END,
          completed_at = CASE WHEN $2 = 'COMPLETED' THEN now() ELSE completed_at END
      WHERE id = $1 RETURNING ${COLUMNS}`,
     [rideId, to, assignedDriverId ?? null],
@@ -240,25 +244,43 @@ export interface OfferRecord {
   expiresAt: Date;
   /** Evaluated with the database clock. */
   expired: boolean;
+  pickupEtaSec: number | null;
+  pickupDistanceM: number | null;
+}
+
+export interface PickupEstimate {
+  pickupEtaSec: number | null;
+  pickupDistanceM: number | null;
 }
 
 export async function findOffer(db: Db, offerId: string, forUpdate = false): Promise<OfferRecord | null> {
   const { rows } = await db.query(
-    `SELECT id, ride_id, driver_id, state, expires_at, expires_at <= now() AS expired
+    `SELECT id, ride_id, driver_id, state, expires_at, expires_at <= now() AS expired, pickup_eta_sec, pickup_distance_m
      FROM rides.ride_offers WHERE id = $1 ${forUpdate ? "FOR UPDATE" : ""}`,
     [offerId],
   );
   const row = rows[0];
-  return row ? { id: row.id, rideId: row.ride_id, driverId: row.driver_id, state: row.state, expiresAt: row.expires_at, expired: row.expired } : null;
+  return row
+    ? {
+        id: row.id,
+        rideId: row.ride_id,
+        driverId: row.driver_id,
+        state: row.state,
+        expiresAt: row.expires_at,
+        expired: row.expired,
+        pickupEtaSec: row.pickup_eta_sec,
+        pickupDistanceM: row.pickup_distance_m,
+      }
+    : null;
 }
 
-export async function insertOffer(client: pg.ClientBase, rideId: string, driverId: string, ttlSeconds: number) {
+export async function insertOffer(client: pg.ClientBase, rideId: string, driverId: string, ttlSeconds: number, estimate: PickupEstimate) {
   const { rows } = await client.query<{ id: string; expires_at: Date }>(
-    `INSERT INTO rides.ride_offers (ride_id, attempt_no, driver_id, expires_at)
+    `INSERT INTO rides.ride_offers (ride_id, attempt_no, driver_id, expires_at, pickup_eta_sec, pickup_distance_m)
      VALUES ($1, (SELECT COALESCE(max(attempt_no), 0) + 1 FROM rides.ride_offers WHERE ride_id = $1), $2,
-             now() + make_interval(secs => $3))
+             now() + make_interval(secs => $3), $4, $5)
      RETURNING id, expires_at`,
-    [rideId, driverId, ttlSeconds],
+    [rideId, driverId, ttlSeconds, estimate.pickupEtaSec, estimate.pickupDistanceM],
   );
   return { offerId: rows[0]!.id, expiresAt: rows[0]!.expires_at };
 }
@@ -287,11 +309,65 @@ export async function insertAssignment(
 }
 
 export async function findAssignment(db: Db, rideId: string) {
-  const { rows } = await db.query<{ offer_id: string; driver_id: string; state: string }>(
-    "SELECT offer_id, driver_id, state FROM rides.active_assignments WHERE ride_id = $1",
+  const { rows } = await db.query<{ offer_id: string; driver_id: string; state: string; fencing_token: string }>(
+    "SELECT offer_id, driver_id, state, fencing_token::text AS fencing_token FROM rides.active_assignments WHERE ride_id = $1",
     [rideId],
   );
-  return rows[0] ? { offerId: rows[0].offer_id, driverId: rows[0].driver_id, state: rows[0].state } : null;
+  const row = rows[0];
+  return row ? { offerId: row.offer_id, driverId: row.driver_id, state: row.state, fencingToken: Number(row.fencing_token) } : null;
+}
+
+// --- Driver-side reads and the durable sweepers (Faz 5B) ---
+
+/** The driver's live hold (at most one: active_assignments.driver_id is unique). */
+export async function findDriverAssignment(db: Db, driverId: string) {
+  const { rows } = await db.query<{ ride_id: string; offer_id: string; state: string; fencing_token: string }>(
+    "SELECT ride_id, offer_id, state, fencing_token::text AS fencing_token FROM rides.active_assignments WHERE driver_id = $1",
+    [driverId],
+  );
+  const row = rows[0];
+  return row ? { rideId: row.ride_id, offerId: row.offer_id, state: row.state, fencingToken: Number(row.fencing_token) } : null;
+}
+
+/** The driver's trips, newest first (keyset over created_at, id). */
+export async function listForDriver(
+  db: Db,
+  driverId: string,
+  after: { position: string; id: string } | null,
+  limit: number,
+): Promise<RideRecord[]> {
+  const { rows } = after
+    ? await db.query(
+        `SELECT ${COLUMNS} FROM rides.rides
+         WHERE assigned_driver_id = $1 AND (created_at, id) < ($2::timestamptz, $3::uuid)
+         ORDER BY created_at DESC, id DESC LIMIT $4`,
+        [driverId, after.position, after.id, limit],
+      )
+    : await db.query(
+        `SELECT ${COLUMNS} FROM rides.rides WHERE assigned_driver_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2`,
+        [driverId, limit],
+      );
+  return rows.map(toRide);
+}
+
+/** Pending offers whose expiry passed (database clock). Each is then expired under the ride lock. */
+export async function dueOfferIds(db: Db, limit: number): Promise<string[]> {
+  const { rows } = await db.query<{ id: string }>(
+    "SELECT id FROM rides.ride_offers WHERE state = 'PENDING' AND expires_at <= now() ORDER BY expires_at LIMIT $1",
+    [limit],
+  );
+  return rows.map((row) => row.id);
+}
+
+/** Rides still searching after the deadline (backstop of the dispatcher's own deadline). */
+export async function overdueSearchIds(db: Db, deadlineSeconds: number, limit: number): Promise<string[]> {
+  const { rows } = await db.query<{ id: string }>(
+    `SELECT id FROM rides.rides
+     WHERE state IN ('SEARCHING','OFFERED') AND search_started_at < now() - make_interval(secs => $1)
+     ORDER BY search_started_at LIMIT $2`,
+    [deadlineSeconds, limit],
+  );
+  return rows.map((row) => row.id);
 }
 
 export async function updateAssignment(client: pg.ClientBase, rideId: string, state: "ACCEPTED" | "IN_PROGRESS", fencingToken: number) {
@@ -303,4 +379,31 @@ export async function updateAssignment(client: pg.ClientBase, rideId: string, st
 
 export async function releaseAssignment(client: pg.ClientBase, rideId: string) {
   await client.query("DELETE FROM rides.active_assignments WHERE ride_id = $1", [rideId]);
+}
+
+// --- Driver availability projection (fleet.driver.events.v1) ---
+
+/** Stores a newer fleet snapshot of the driver. False when the event is not newer than the stored one. */
+export async function upsertDriverAvailability(
+  client: pg.ClientBase,
+  input: { driverId: string; eligible: boolean; online: boolean; sourceVersion: number },
+): Promise<boolean> {
+  const { rowCount } = await client.query(
+    `INSERT INTO rides.driver_availability (driver_id, eligible, online, source_version)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (driver_id) DO UPDATE
+       SET eligible = EXCLUDED.eligible, online = EXCLUDED.online, source_version = EXCLUDED.source_version, updated_at = now()
+       WHERE rides.driver_availability.source_version < EXCLUDED.source_version`,
+    [input.driverId, input.eligible, input.online, input.sourceVersion],
+  );
+  return rowCount === 1;
+}
+
+/** The projected availability, or null when no fleet event of the driver has arrived yet. */
+export async function findDriverAvailability(db: Db, driverId: string): Promise<{ eligible: boolean; online: boolean } | null> {
+  const { rows } = await db.query<{ eligible: boolean; online: boolean }>(
+    "SELECT eligible, online FROM rides.driver_availability WHERE driver_id = $1",
+    [driverId],
+  );
+  return rows[0] ?? null;
 }

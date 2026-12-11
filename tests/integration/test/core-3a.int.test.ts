@@ -18,6 +18,7 @@ import { buildGateway, type GatewayDeps } from "../../../services/api-gateway/sr
 import { createClerkVerifier } from "../../../services/api-gateway/src/clerk-auth.ts";
 import { createRedisRateLimiter } from "../../../services/api-gateway/src/rate-limit.ts";
 import { ROUTES } from "../../../services/api-gateway/src/routes.ts";
+import { createDriverResolver } from "../../../services/api-gateway/src/driver-resolver.ts";
 import { createUserResolver } from "../../../services/api-gateway/src/user-resolver.ts";
 import { createDriverService, type DriverService } from "../../../services/driver/src/application/drivers.ts";
 import { buildDriverApp } from "../../../services/driver/src/presentation/http.ts";
@@ -147,10 +148,11 @@ before(async () => {
 
   deps = {
     // ride, routing-pricing and payment are covered by their own suites; here they point at a closed port.
-    config: { upstreams: { identity: identityUrl, driver: driverUrl, ride: "http://127.0.0.1:9", "routing-pricing": "http://127.0.0.1:9", payment: "http://127.0.0.1:9" }, limits: { perIpPerMinute: 10_000, perUserPerMinute: 10_000 }, upstreamTimeoutMs: 3_000, logLevel: "warn" },
+    config: { upstreams: { identity: identityUrl, driver: driverUrl, ride: "http://127.0.0.1:9", "routing-pricing": "http://127.0.0.1:9", payment: "http://127.0.0.1:9", marketplace: "http://127.0.0.1:9" }, limits: { perIpPerMinute: 10_000, perUserPerMinute: 10_000 }, upstreamTimeoutMs: 3_000, logLevel: "warn" },
     verifyClerk: createClerkVerifier({ jwtKey: clerkKeys.publicKey.export({ type: "spki", format: "pem" }).toString(), issuer: ISSUER }),
     rateLimit: createRedisRateLimiter(redis),
     resolveUser: createUserResolver({ identityOrigin: identityUrl, sign: signInternal, timeoutMs: 3_000 }),
+    resolveDriver: createDriverResolver({ driverOrigin: driverUrl, sign: signInternal, timeoutMs: 3_000 }),
     signInternal,
   };
   gatewayUrl = await listen(buildGateway(deps));
@@ -316,6 +318,39 @@ test("driver routes: role, eligibility, mass assignment, versioning, idempotency
     ],
   );
   assert.ok(events.every((event) => event.topic === "fleet.driver.events.v1" && event.partition_key === registered.id));
+});
+
+test("realtime tickets and driver-only routes: the driver id comes from the driver service, never from the client", async () => {
+  const publicJwk = JSON.stringify(internalKeys.publicKey.export({ format: "jwk" }));
+  const verifyTicket = await createInternalTokenVerifier(publicJwk, "realtime");
+  const rider = clerkToken("user_ticket_rider");
+  await call("/v1/me", { token: rider });
+  const riderTicket = await call("/v1/realtime/ticket", { method: "POST", token: rider });
+  assert.equal(riderTicket.status, 201);
+  assert.equal(riderTicket.headers.get("cache-control"), "no-store");
+  const riderClaims = await verifyTicket(riderTicket.body.ticket);
+  assert.equal(riderClaims?.scope, "realtime:connect");
+  assert.equal(riderClaims?.driverId, undefined);
+  assert.ok(Date.parse(riderTicket.body.expiresAt) <= Date.now() + 30_000);
+  // A ticket opens a socket only: no other service accepts it.
+  assert.equal(await (await createInternalTokenVerifier(publicJwk, "ride"))(riderTicket.body.ticket), null);
+
+  const driverOnly = { method: "POST", token: rider, headers: { "content-type": "application/json", "x-driver-id": "0190f5d2-7b9a-7cc1-9f43-5e2d4a6b8c0d" } };
+  assert.equal((await call("/v1/driver/offers/current", { token: rider })).body.code, "not_a_driver");
+  assert.equal((await call("/v1/driver/location/batch", { ...driverOnly, body: JSON.stringify({ sessionId: "0190f5d2-7b9a-7cc1-9f43-5e2d4a6b8c0e", points: [] }) })).body.code, "not_a_driver");
+  const forged = await call("/v1/driver/rides/current", { token: rider, headers: { "x-driver-id": "0190f5d2-7b9a-7cc1-9f43-5e2d4a6b8c0d" } });
+  assert.equal(forged.status, 403, "an identity header does not make a driver");
+
+  const driverToken = clerkToken("user_ticket_driver");
+  const me = await call("/v1/me", { token: driverToken });
+  const registered = await drivers.register({ userId: me.body.id, category: "STANDARD", seats: 4, plateRef: "vault:plate/2" }, "test");
+  const driverTicket = await call("/v1/realtime/ticket", { method: "POST", token: driverToken });
+  assert.equal((await verifyTicket(driverTicket.body.ticket))?.driverId, registered.id);
+  // Two tickets in one second differ (single use per socket).
+  const again = await call("/v1/realtime/ticket", { method: "POST", token: driverToken });
+  assert.notEqual(again.body.ticket, driverTicket.body.ticket);
+  // The driver route passes the role check and goes upstream (the ride service is a closed port here).
+  assert.notEqual((await call("/v1/driver/offers/current", { token: driverToken })).status, 403);
 });
 
 test("each service login reaches only its own schema", async () => {

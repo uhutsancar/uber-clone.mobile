@@ -9,6 +9,27 @@ export interface Driver {
   vehicle: { category: string; seats: number } | null;
   /** Last identity.user.events.v1 version applied to this driver (fleet projection of identity). */
   identityUserVersion: number;
+  /** Last online session (kept after going offline so a trip in progress can finish). */
+  sessionId: string | null;
+  sessionGeneration: number;
+}
+
+/** The session the driver app must send GPS with; null while offline. */
+export function currentSession(driver: Driver): { sessionId: string; generation: number } | null {
+  return driver.online && driver.sessionId ? { sessionId: driver.sessionId, generation: driver.sessionGeneration } : null;
+}
+
+/** Payload of every fleet event: the full availability snapshot at the event's version. */
+export function presencePayload(driver: Driver): Record<string, unknown> {
+  return {
+    driverId: driver.id,
+    eligibility: driver.eligibility,
+    online: driver.online,
+    sessionId: driver.sessionId,
+    sessionGeneration: driver.sessionGeneration,
+    category: driver.vehicle?.category ?? null,
+    seats: driver.vehicle?.seats ?? null,
+  };
 }
 
 export type AvailabilityRejection = "version_conflict" | "driver_not_eligible" | "no_active_vehicle";

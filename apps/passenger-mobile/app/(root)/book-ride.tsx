@@ -1,7 +1,6 @@
 import { StripeProvider } from "@stripe/stripe-react-native";
 import { ApiError } from "@uber-clone/api-client";
 import { formatMinorUnits } from "@uber-clone/contracts";
-import { useMemo } from "react";
 import { ActivityIndicator, Image, Text, View } from "react-native";
 
 import CustomButton from "@/components/CustomButton";
@@ -10,8 +9,9 @@ import RideLayout from "@/components/RideLayout";
 import { icons } from "@/constants";
 import { useQuote } from "@/lib/api";
 import { config } from "@/lib/config";
+import { useTrip } from "@/lib/trip";
 import { formatTime } from "@/lib/utils";
-import { useDriverStore, useLocationStore } from "@/store";
+import { useLocationStore } from "@/store";
 
 const quoteErrorMessage = (error: unknown) => {
   if (error instanceof ApiError && error.status === 503) return "Pricing is temporarily unavailable. Please try again shortly.";
@@ -21,32 +21,8 @@ const quoteErrorMessage = (error: unknown) => {
 };
 
 const BookRide = () => {
-  const {
-    userAddress,
-    userLatitude,
-    userLongitude,
-    destinationAddress,
-    destinationLatitude,
-    destinationLongitude,
-  } = useLocationStore();
-  const { drivers, selectedDriver } = useDriverStore();
-
-  // Shown only when the rider picked one from the nearby list; dispatch assigns the driver.
-  const driverDetails = drivers?.filter(
-    (driver) => +driver.id === selectedDriver,
-  )[0];
-
-  const trip = useMemo(
-    () =>
-      userLatitude === null || userLongitude === null || destinationLatitude === null || destinationLongitude === null
-        ? null
-        : {
-            pickup: { lat: userLatitude, lon: userLongitude, ...(userAddress ? { address: userAddress } : {}) },
-            dropoff: { lat: destinationLatitude, lon: destinationLongitude, ...(destinationAddress ? { address: destinationAddress } : {}) },
-            category: "STANDARD" as const,
-          },
-    [userLatitude, userLongitude, userAddress, destinationLatitude, destinationLongitude, destinationAddress],
-  );
+  const { userAddress, destinationAddress } = useLocationStore();
+  const trip = useTrip();
   const quote = useQuote(trip);
 
   return (
@@ -60,37 +36,12 @@ const BookRide = () => {
         snapPoints={["55%", "90%"]}
         index={1}
         scrollable
+        map={{ routePolyline: quote.data?.route.polyline ?? null }}
       >
         <>
           <Text className="text-xl font-JakartaSemiBold mb-3">
             Ride Information
           </Text>
-
-          {driverDetails && (
-            <View className="flex flex-col w-full items-center justify-center mt-10">
-              <Image
-                source={{ uri: driverDetails.profile_image_url }}
-                className="w-28 h-28 rounded-full"
-              />
-
-              <View className="flex flex-row items-center justify-center mt-5 space-x-2">
-                <Text className="text-lg font-JakartaSemiBold">
-                  {driverDetails.title}
-                </Text>
-
-                <View className="flex flex-row items-center space-x-0.5">
-                  <Image
-                    source={icons.star}
-                    className="w-5 h-5"
-                    resizeMode="contain"
-                  />
-                  <Text className="text-lg font-JakartaRegular">
-                    {driverDetails.rating}
-                  </Text>
-                </View>
-              </View>
-            </View>
-          )}
 
           <View className="flex flex-col w-full items-start justify-center py-3 px-5 rounded-3xl bg-general-600 mt-5">
             <View className="flex flex-row items-center justify-between w-full border-b border-white py-3">
@@ -106,23 +57,12 @@ const BookRide = () => {
               )}
             </View>
 
-            <View
-              className={`flex flex-row items-center justify-between w-full py-3 ${driverDetails ? "border-b border-white" : ""}`}
-            >
+            <View className="flex flex-row items-center justify-between w-full py-3">
               <Text className="text-lg font-JakartaRegular">Trip Time</Text>
               <Text className="text-lg font-JakartaRegular">
                 {quote.data ? formatTime(Math.max(1, Math.round(quote.data.durationSec / 60))) : "-"}
               </Text>
             </View>
-
-            {driverDetails && (
-              <View className="flex flex-row items-center justify-between w-full py-3">
-                <Text className="text-lg font-JakartaRegular">Car Seats</Text>
-                <Text className="text-lg font-JakartaRegular">
-                  {driverDetails.car_seats}
-                </Text>
-              </View>
-            )}
           </View>
 
           <View className="flex flex-col w-full items-start justify-center mt-5">

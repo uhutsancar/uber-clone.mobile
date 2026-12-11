@@ -1,19 +1,21 @@
+import { isClerkAPIResponseError } from "@clerk/clerk-expo";
 import * as Linking from "expo-linking";
 import * as SecureStore from "expo-secure-store";
 
+/**
+ * Clerk's own answers (wrong password, invalid code, account exists, …) are
+ * shown to the user in an alert; only unexpected failures are logged, as a
+ * warning and without the error object's request details.
+ */
+export const logUnexpectedAuthError = (context: string, error: unknown) => {
+  if (isClerkAPIResponseError(error)) return;
+  console.warn(`${context}:`, error instanceof Error ? error.message : String(error));
+};
 
 export const tokenCache = {
   async getToken(key: string) {
     try {
-      const item = await SecureStore.getItemAsync(key);
-
-      if (item) {
-        console.log(`${key} was used.`);
-      } else {
-        console.log(`No values stored under key: ${key}`);
-      }
-
-      return item;
+      return await SecureStore.getItemAsync(key);
     } catch (error) {
       console.error("SecureStore get item error:", error);
       await SecureStore.deleteItemAsync(key);
@@ -52,7 +54,7 @@ export const googleOAuth = async (startOAuthFlow: any) => {
       message: "An error occurred while signing in with Google",
     };
   } catch (error: any) {
-    console.error("Google OAuth error:", error);
+    logUnexpectedAuthError("Google OAuth error", error);
     const clerkError = error?.errors?.[0];
 
     return {

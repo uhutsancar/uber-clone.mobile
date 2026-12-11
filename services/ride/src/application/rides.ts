@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { PaymentEventPayloadSchema, RIDES_TOPIC, type EventEnvelope } from "@uber-clone/contracts";
+import { DriverPresencePayloadSchema, PaymentEventPayloadSchema, RIDES_TOPIC, type EventEnvelope } from "@uber-clone/contracts";
 import { appendOutboxEvent, withTransaction } from "@uber-clone/db";
 import { PermanentEventError } from "@uber-clone/kafka";
 import type pg from "pg";
@@ -24,11 +24,13 @@ export type RideFailureCode =
   | "request_in_progress"
   | "pricing_unavailable"
   | "driver_unavailable"
+  | "driver_not_available"
   | "offer_not_current"
   | "offer_expired"
   | "invalid_cursor"
   | "dispatch_unavailable"
-  | "payment_not_authorized";
+  | "payment_not_authorized"
+  | "stale_fencing_token";
 
 /** An expected rejection. Thrown inside a transaction it also rolls the transaction back. */
 export class RideFailure extends Error {
@@ -70,6 +72,7 @@ export interface RideServiceDeps {
    * explicit Sandbox smoke or test profile sets it.
    */
   dispatchAvailable: boolean;
+  /** Offer lifetime (spec 10-15 s). Expiry is durable: the offer sweeper reads expires_at from the database. */
   offerTtlSeconds?: number;
   now?: () => Date;
 }
@@ -78,7 +81,7 @@ export interface RideServiceDeps {
 const CANCELLABLE_BY_PAYMENT = new Set(RULES.CANCEL.from);
 
 export function createRideService(deps: RideServiceDeps) {
-  const offerTtlSeconds = deps.offerTtlSeconds ?? 20;
+  const offerTtlSeconds = deps.offerTtlSeconds ?? 15;
   const now = deps.now ?? (() => new Date());
 
   async function emit(client: pg.ClientBase, ride: RideRecord, eventType: string, payload: Record<string, unknown>, correlationId: string) {
@@ -135,7 +138,41 @@ export function createRideService(deps: RideServiceDeps) {
     return { ride, offer: (await rides.findOffer(client, offerId, true))! };
   }
 
-  return {
+  /**
+   * OFFERED -> SEARCHING inside the caller's transaction: the driver declined,
+   * the offer expired, or it was withdrawn because the driver went offline or
+   * lost eligibility. Only the hold of this offer is released (an old command
+   * cannot release a newer hold).
+   */
+  async function releaseLocked(
+    client: pg.ClientBase,
+    offerId: string,
+    outcome: { kind: "DECLINED"; driverId: string; fencingToken?: number } | { kind: "EXPIRED" } | { kind: "WITHDRAWN" },
+    correlationId: string,
+  ) {
+    const { ride, offer } = await lockOffer(client, offerId);
+    if (outcome.kind === "DECLINED" && offer.driverId !== outcome.driverId) throw new RideFailure("offer_not_current");
+    const offerState = outcome.kind === "WITHDRAWN" ? "CANCELLED" : outcome.kind;
+    if (offer.state === offerState) return ride;
+    if (offer.state !== "PENDING") throw new RideFailure("offer_not_current");
+    const assignment = await rides.findAssignment(client, ride.id);
+    if (assignment?.offerId !== offerId) throw new RideFailure("offer_not_current");
+    if (outcome.kind === "DECLINED" && outcome.fencingToken !== undefined && assignment.fencingToken !== outcome.fencingToken) {
+      throw new RideFailure("stale_fencing_token");
+    }
+    if (outcome.kind === "EXPIRED" && !offer.expired) throw new RideFailure("invalid_transition");
+    const actor: Actor = outcome.kind === "DECLINED" ? { type: "DRIVER", id: outcome.driverId } : { type: "SYSTEM" };
+    const decision = decideTransition(ride, "RELEASE_OFFER", actor.type);
+    decided(decision);
+    if (decision.kind !== "apply") throw new RideFailure("invalid_transition");
+    await rides.setOfferState(client, offerId, offerState);
+    await rides.releaseAssignment(client, ride.id);
+    return record(client, ride, decision, actor, correlationId, {
+      payload: { driverId: offer.driverId, offerId, outcome: outcome.kind },
+    });
+  }
+
+  const service = {
     /**
      * Rider books a quote (POST /v1/rides). The quote is read outside the
      * transaction; then key, ride, history and RideCreated commit together.
@@ -227,18 +264,39 @@ export function createRideService(deps: RideServiceDeps) {
     },
 
     /**
-     * Dispatch command (Faz 5 worker): SEARCHING -> OFFERED. The hold is a row
-     * in active_assignments, unique per driver and per rider, so a driver can
-     * never be held for two live rides at once.
+     * Dispatch command: SEARCHING -> OFFERED. The hold is a row in
+     * active_assignments, unique per driver and per rider, so a driver can
+     * never be held for two live rides at once (a unique violation is the
+     * normal "driver taken" answer, not a crash). The command key makes a
+     * retried command (worker crash, timeout) return the same offer.
      */
-    async reserve(rideId: string, driverId: string, correlationId: string) {
+    async reserve(
+      rideId: string,
+      driverId: string,
+      correlationId: string,
+      commandKey?: string,
+      estimate: rides.PickupEstimate = { pickupEtaSec: null, pickupDistanceM: null },
+    ) {
+      const requestHash = hash({ driverId });
       return withTransaction(deps.pool, async (client) => {
+        if (commandKey && !(await rides.claimIdempotency(client, rideId, "dispatch.reserve", commandKey, requestHash))) {
+          const stored = (await rides.findIdempotency(client, rideId, "dispatch.reserve", commandKey))!;
+          if (stored.requestHash !== requestHash) throw new RideFailure("idempotency_key_reused");
+          const offer = stored.resourceId ? await rides.findOffer(client, stored.resourceId) : null;
+          const ride = await rides.findRide(client, rideId);
+          if (!offer || !ride) throw new RideFailure("request_in_progress");
+          const assignment = await rides.findAssignment(client, rideId);
+          return { ride, offerId: offer.id, expiresAt: offer.expiresAt, fencingToken: assignment?.offerId === offer.id ? assignment.fencingToken : -1 };
+        }
         const ride = await rides.findRide(client, rideId, true);
         if (!ride) throw new RideFailure("ride_not_found");
+        const availability = await rides.findDriverAvailability(client, driverId);
+        if (availability && !(availability.eligible && availability.online)) throw new RideFailure("driver_unavailable");
         const decision = decideTransition(ride, "RESERVE", "SYSTEM");
         decided(decision);
         if (decision.kind !== "apply") throw new RideFailure("invalid_transition");
-        const offer = await rides.insertOffer(client, ride.id, driverId, offerTtlSeconds);
+        const offer = await rides.insertOffer(client, ride.id, driverId, offerTtlSeconds, estimate);
+        const fencingToken = ride.version + 1;
         try {
           await rides.insertAssignment(client, {
             rideId: ride.id,
@@ -246,7 +304,7 @@ export function createRideService(deps: RideServiceDeps) {
             riderId: ride.riderId,
             offerId: offer.offerId,
             leaseUntil: offer.expiresAt,
-            fencingToken: ride.version + 1,
+            fencingToken,
           });
         } catch (error) {
           throw uniqueViolation(error) ?? error;
@@ -254,19 +312,30 @@ export function createRideService(deps: RideServiceDeps) {
         const updated = await record(client, ride, decision, { type: "SYSTEM" }, correlationId, {
           payload: { driverId, offerId: offer.offerId, offerExpiresAt: offer.expiresAt.toISOString() },
         });
-        return { ride: updated, offerId: offer.offerId, expiresAt: offer.expiresAt };
+        if (commandKey) await rides.completeIdempotency(client, rideId, "dispatch.reserve", commandKey, 201, offer.offerId);
+        return { ride: updated, offerId: offer.offerId, expiresAt: offer.expiresAt, fencingToken };
       });
     },
 
-    /** Driver accepts the current, unexpired offer made to them: OFFERED -> DRIVER_ASSIGNED. Repeating it is safe. */
-    async acceptOffer(offerId: string, driverId: string, correlationId: string) {
+    /**
+     * Driver accepts the current, unexpired offer made to them: OFFERED ->
+     * DRIVER_ASSIGNED. Accept and expiry/cancel lock the same ride row, so only
+     * one of them wins. The fencing token must be the one of this hold.
+     * Repeating a successful accept returns the ride.
+     */
+    async acceptOffer(offerId: string, driverId: string, correlationId: string, fencingToken?: number) {
       return withTransaction(deps.pool, async (client) => {
         const { ride, offer } = await lockOffer(client, offerId);
         if (offer.driverId !== driverId) throw new RideFailure("offer_not_current");
         if (offer.state === "ACCEPTED" && ride.assignedDriverId === driverId) return ride;
         const assignment = await rides.findAssignment(client, ride.id);
         if (offer.state !== "PENDING" || assignment?.offerId !== offerId) throw new RideFailure("offer_not_current");
+        if (fencingToken !== undefined && assignment.fencingToken !== fencingToken) throw new RideFailure("stale_fencing_token");
         if (offer.expired) throw new RideFailure("offer_expired");
+        // The fleet (driver service) is the truth; this projection lags it by one Kafka hop.
+        // No row yet means no fleet event arrived: dispatch only offers to live, online drivers.
+        const availability = await rides.findDriverAvailability(client, driverId);
+        if (availability && !(availability.eligible && availability.online)) throw new RideFailure("driver_not_available");
         const decision = decideTransition(ride, "ACCEPT_OFFER", "DRIVER");
         decided(decision);
         if (decision.kind !== "apply") throw new RideFailure("invalid_transition");
@@ -280,24 +349,17 @@ export function createRideService(deps: RideServiceDeps) {
       });
     },
 
-    /** Driver declines, or the dispatcher expires an offer: OFFERED -> SEARCHING and the driver is free again. */
-    async releaseOffer(offerId: string, outcome: { kind: "DECLINED"; driverId: string } | { kind: "EXPIRED" }, correlationId: string) {
-      return withTransaction(deps.pool, async (client) => {
-        const { ride, offer } = await lockOffer(client, offerId);
-        if (outcome.kind === "DECLINED" && offer.driverId !== outcome.driverId) throw new RideFailure("offer_not_current");
-        if (offer.state === outcome.kind) return ride;
-        if (offer.state !== "PENDING") throw new RideFailure("offer_not_current");
-        if (outcome.kind === "EXPIRED" && !offer.expired) throw new RideFailure("invalid_transition");
-        const actor: Actor = outcome.kind === "DECLINED" ? { type: "DRIVER", id: outcome.driverId } : { type: "SYSTEM" };
-        const decision = decideTransition(ride, "RELEASE_OFFER", actor.type);
-        decided(decision);
-        if (decision.kind !== "apply") throw new RideFailure("invalid_transition");
-        await rides.setOfferState(client, offerId, outcome.kind);
-        await rides.releaseAssignment(client, ride.id);
-        return record(client, ride, decision, actor, correlationId, {
-          payload: { driverId: offer.driverId, offerId, outcome: outcome.kind },
-        });
-      });
+    /**
+     * Driver declines, or the offer sweeper expires an offer: OFFERED ->
+     * SEARCHING and the driver is free again. Only the hold of this offer is
+     * released (an old command cannot release a newer hold).
+     */
+    async releaseOffer(
+      offerId: string,
+      outcome: { kind: "DECLINED"; driverId: string; fencingToken?: number } | { kind: "EXPIRED" },
+      correlationId: string,
+    ) {
+      return withTransaction(deps.pool, (client) => releaseLocked(client, offerId, outcome, correlationId));
     },
 
     /**
@@ -330,12 +392,129 @@ export function createRideService(deps: RideServiceDeps) {
     },
 
     /**
+     * Dispatch deadline: SEARCHING/OFFERED -> NO_DRIVER_FOUND. A pending offer
+     * and its hold are released in the same transaction (accept of that offer
+     * then gets offer_not_current); NoDriverFound makes the payment service
+     * cancel the card hold.
+     */
+    async exhaustSearch(rideId: string, reason: string, correlationId: string) {
+      return withTransaction(deps.pool, async (client) => {
+        const ride = await rides.findRide(client, rideId, true);
+        if (!ride) throw new RideFailure("ride_not_found");
+        const decision = decideTransition(ride, "SEARCH_EXHAUSTED", "SYSTEM");
+        decided(decision);
+        if (decision.kind === "unchanged") return ride;
+        const updated = await record(client, ride, decision, { type: "SYSTEM" }, correlationId, { reason, payload: { reason } });
+        await rides.releaseAssignment(client, ride.id);
+        await rides.cancelPendingOffers(client, ride.id);
+        return updated;
+      });
+    },
+
+    /** Durable offer expiry: every pending offer past expires_at (database clock) is released. Returns how many. */
+    async expireDueOffers(limit = 50): Promise<number> {
+      let expired = 0;
+      for (const offerId of await rides.dueOfferIds(deps.pool, limit)) {
+        try {
+          await service.releaseOffer(offerId, { kind: "EXPIRED" }, `offer-expiry:${offerId}`);
+          expired++;
+        } catch (error) {
+          // Accepted, declined or cancelled meanwhile: the other command won the ride lock.
+          if (!(error instanceof RideFailure)) throw error;
+        }
+      }
+      return expired;
+    },
+
+    /** Backstop for a dispatcher that is down: searches older than the deadline end as NO_DRIVER_FOUND. */
+    async sweepOverdueSearches(deadlineSeconds: number, limit = 50): Promise<number> {
+      let swept = 0;
+      for (const rideId of await rides.overdueSearchIds(deps.pool, deadlineSeconds, limit)) {
+        try {
+          await service.exhaustSearch(rideId, "search_deadline", `search-deadline:${rideId}`);
+          swept++;
+        } catch (error) {
+          if (!(error instanceof RideFailure)) throw error;
+        }
+      }
+      return swept;
+    },
+
+    /** What the dispatcher needs about a ride; the pickup is never put on Kafka. */
+    async dispatchContext(rideId: string) {
+      return rides.findRide(deps.pool, rideId);
+    },
+
+    /** The driver's pending offer with the ride it is for, or null. */
+    async currentOffer(driverId: string) {
+      const assignment = await rides.findDriverAssignment(deps.pool, driverId);
+      if (!assignment || assignment.state !== "HELD") return null;
+      const offer = await rides.findOffer(deps.pool, assignment.offerId);
+      const ride = await rides.findRide(deps.pool, assignment.rideId);
+      if (!offer || !ride || offer.state !== "PENDING" || offer.expired || ride.state !== "OFFERED") return null;
+      return { offer, ride, fencingToken: assignment.fencingToken };
+    },
+
+    /** The driver's accepted trip (assigned .. in progress), or null. */
+    async currentRide(driverId: string) {
+      const assignment = await rides.findDriverAssignment(deps.pool, driverId);
+      if (!assignment || assignment.state === "HELD") return null;
+      const ride = await rides.findRide(deps.pool, assignment.rideId);
+      return ride && ride.assignedDriverId === driverId ? ride : null;
+    },
+
+    /** GET /v1/driver/rides: the driver's trips, newest first. */
+    async driverHistory(driverId: string, limit: number, cursor?: string) {
+      const after = cursor === undefined ? null : decodeCursor(cursor);
+      if (cursor !== undefined && !after) throw new RideFailure("invalid_cursor");
+      const page = await rides.listForDriver(deps.pool, driverId, after, limit + 1);
+      const items = page.slice(0, limit);
+      const last = items.at(-1);
+      return { items, nextCursor: page.length > limit && last ? encodeCursor({ position: last.position, id: last.id }) : null };
+    },
+
+    /** Realtime room check: the rider of the ride, or its assigned driver. Anyone else gets null. */
+    async participant(rideId: string, userId: string | undefined, driverId: string | undefined) {
+      const ride = await rides.findRide(deps.pool, rideId);
+      if (!ride) return null;
+      if (userId && ride.riderId === userId) return { role: "rider" as const, ride };
+      if (driverId && ride.assignedDriverId === driverId) return { role: "driver" as const, ride };
+      return null;
+    },
+
+    /**
      * Ride side of the payment saga, inside the inbox transaction of
      * payments.lifecycle.v1. The projection only moves forward (payment
      * version); an authorization starts the search (RideRequested); a failed
      * or cancelled payment cancels a ride that has not started. Payment
      * events never change a started or completed trip.
      */
+    /**
+     * Ride side of fleet.driver.events.v1, inside the inbox transaction. Every
+     * event carries the driver's full availability at its aggregate version, so
+     * only a newer snapshot is stored. A driver who went offline or lost
+     * eligibility has their pending offer withdrawn now (dispatch searches the
+     * next driver); an accepted or started trip is left to the rider and
+     * operator, never cancelled here.
+     */
+    async applyFleetEvent(client: pg.PoolClient, event: EventEnvelope) {
+      if (event.producer !== "driver-service" || event.aggregateType !== "driver") throw new PermanentEventError("unexpected_producer");
+      const parsed = DriverPresencePayloadSchema.safeParse(event.payload);
+      if (!parsed.success || parsed.data.driverId !== event.aggregateId) throw new PermanentEventError("invalid_payload");
+      const { driverId, eligibility, online } = parsed.data;
+      const eligible = eligibility === "ELIGIBLE";
+      const fresh = await rides.upsertDriverAvailability(client, { driverId, eligible, online, sourceVersion: event.aggregateVersion });
+      if (!fresh || (eligible && online)) return;
+      const assignment = await rides.findDriverAssignment(client, driverId);
+      if (assignment?.state !== "HELD") return;
+      try {
+        await releaseLocked(client, assignment.offerId, { kind: "WITHDRAWN" }, event.correlationId);
+      } catch (error) {
+        // Accepted, declined or expired meanwhile: nothing left to withdraw.
+        if (!(error instanceof RideFailure)) throw error;
+      }
+    },
+
     async applyPaymentEvent(client: pg.PoolClient, event: EventEnvelope) {
       if (event.producer !== "payment-service") throw new PermanentEventError("unexpected_producer");
       const parsed = PaymentEventPayloadSchema.safeParse(event.payload);
@@ -393,7 +572,7 @@ export function createRideService(deps: RideServiceDeps) {
       });
     },
   };
+  return service;
 }
-
 
 export type RideService = ReturnType<typeof createRideService>;

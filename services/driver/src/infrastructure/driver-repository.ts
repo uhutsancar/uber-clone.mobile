@@ -9,6 +9,8 @@ interface DriverRow {
   online: boolean;
   version: string;
   identityUserVersion: string;
+  sessionId: string | null;
+  sessionGeneration: string;
   category: string | null;
   seats: number | null;
 }
@@ -16,6 +18,7 @@ interface DriverRow {
 const SELECT = `
   SELECT d.id, d.user_id AS "userId", d.eligibility, d.online_intent AS online, d.version::text AS version,
          d.identity_user_version::text AS "identityUserVersion",
+         d.session_id AS "sessionId", d.session_generation::text AS "sessionGeneration",
          v.category, v.seats
   FROM fleet.drivers d
   LEFT JOIN fleet.vehicles v ON v.driver_id = d.id AND v.active`;
@@ -30,6 +33,8 @@ const toDriver = (row: DriverRow | undefined): Driver | null =>
         version: Number(row.version),
         vehicle: row.category && row.seats ? { category: row.category, seats: row.seats } : null,
         identityUserVersion: Number(row.identityUserVersion),
+        sessionId: row.sessionId,
+        sessionGeneration: Number(row.sessionGeneration),
       }
     : null;
 
@@ -44,18 +49,26 @@ export async function findById(client: pg.ClientBase, driverId: string, forUpdat
   return toDriver(rows[0]);
 }
 
-/** Writes the new state and bumps the aggregate version; returns the new version. */
+/**
+ * Writes the new state and bumps the aggregate version. Going from offline to
+ * online opens a new session: a fresh random id and generation + 1, so GPS of
+ * any earlier session can be told apart and refused.
+ */
 export async function updateState(
   client: pg.ClientBase,
   driverId: string,
   state: { online: boolean; eligibility: Eligibility },
-): Promise<number> {
-  const { rows } = await client.query<{ version: string }>(
-    `UPDATE fleet.drivers SET online_intent = $2, eligibility = $3, version = version + 1, updated_at = now()
-     WHERE id = $1 RETURNING version::text AS version`,
+): Promise<{ version: number; sessionId: string | null; sessionGeneration: number }> {
+  const { rows } = await client.query<{ version: string; session_id: string | null; session_generation: string }>(
+    `UPDATE fleet.drivers
+     SET session_id = CASE WHEN $2 AND NOT online_intent THEN gen_random_uuid() ELSE session_id END,
+         session_generation = CASE WHEN $2 AND NOT online_intent THEN session_generation + 1 ELSE session_generation END,
+         online_intent = $2, eligibility = $3, version = version + 1, updated_at = now()
+     WHERE id = $1 RETURNING version::text AS version, session_id, session_generation::text AS session_generation`,
     [driverId, state.online, state.eligibility],
   );
-  return Number(rows[0]!.version);
+  const row = rows[0]!;
+  return { version: Number(row.version), sessionId: row.session_id, sessionGeneration: Number(row.session_generation) };
 }
 
 /** New PENDING driver with one active vehicle. Fails on a second registration of the same user (unique user_id). */

@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { SignJWT, importJWK, jwtVerify, type JWK } from "jose";
 import { z } from "zod";
 
@@ -19,27 +21,57 @@ export const INTERNAL_TOKEN_HEADER = "x-internal-token";
  */
 export const DELEGATED_TOKEN_HEADER = "x-delegated-token";
 
-const ISSUER = "api-gateway";
+/** Issuer of user-bound tokens. Services that call other services sign with their own key and name. */
+export const GATEWAY_ISSUER = "api-gateway";
 const ALG = "EdDSA";
 const TYPE = "internal+jwt";
 const TTL_SECONDS = 30;
 
-export type ServiceAudience = "identity" | "driver" | "ride" | "routing-pricing" | "payment";
-export type InternalScope = "user" | "users:resolve" | "quotes:read";
+export type ServiceAudience = "identity" | "driver" | "ride" | "routing-pricing" | "payment" | "marketplace" | "realtime";
+/**
+ * user: a gateway call on behalf of a user. The others are narrow service
+ * permissions (workload identity): each verifier accepts a fixed issuer.
+ */
+export type InternalScope =
+  | "user"
+  | "users:resolve"
+  | "drivers:resolve"
+  | "quotes:read"
+  | "rides:dispatch"
+  | "rides:participant"
+  | "routes:matrix"
+  | "location:ingest"
+  | "realtime:connect";
+export type TokenIssuer = typeof GATEWAY_ISSUER | "marketplace" | "realtime";
+
+const SCOPES = [
+  "user",
+  "users:resolve",
+  "drivers:resolve",
+  "quotes:read",
+  "rides:dispatch",
+  "rides:participant",
+  "routes:matrix",
+  "location:ingest",
+  "realtime:connect",
+] as const;
 
 export interface InternalClaims {
   audience: ServiceAudience;
   scope: InternalScope;
   clerkSubject: string;
-  /** Local identity.users id. Absent only on the users:resolve call. */
+  /** Local identity.users id. Absent only on the users:resolve call and service calls without a user. */
   userId?: string;
+  /** Fleet driver id, resolved by the gateway for driver routes (immutable per user). */
+  driverId?: string;
   requestId: string;
 }
 
 const PayloadSchema = z.object({
-  scope: z.enum(["user", "users:resolve", "quotes:read"]),
+  scope: z.enum(SCOPES),
   csub: z.string().min(1).max(255),
   uid: z.uuid().optional(),
+  did: z.uuid().optional(),
   rid: z.string().min(1).max(128),
 });
 
@@ -60,24 +92,28 @@ function parseJwk(json: string, kind: "private" | "public"): JWK {
   return jwk;
 }
 
-export async function createInternalTokenSigner(privateJwkJson: string) {
+export async function createInternalTokenSigner(privateJwkJson: string, issuer: TokenIssuer = GATEWAY_ISSUER) {
   const key = await importJWK(parseJwk(privateJwkJson, "private"), ALG);
   return (claims: InternalClaims): Promise<string> =>
-    new SignJWT({ scope: claims.scope, csub: claims.clerkSubject, uid: claims.userId, rid: claims.requestId })
+    new SignJWT({ scope: claims.scope, csub: claims.clerkSubject, uid: claims.userId, did: claims.driverId, rid: claims.requestId })
       .setProtectedHeader({ alg: ALG, typ: TYPE })
-      .setIssuer(ISSUER)
+      .setIssuer(issuer)
       .setAudience(claims.audience)
+      // EdDSA signatures are deterministic: without a unique id, two tokens with the same claims in one
+      // second would be identical (a single-use realtime ticket would then look reused).
+      .setJti(randomUUID())
       .setIssuedAt()
       .setExpirationTime(`${TTL_SECONDS}s`)
       .sign(key);
 }
 
-export async function createInternalTokenVerifier(publicJwkJson: string, audience: ServiceAudience) {
+/** Verifies tokens of one issuer (its public key) for this service's audience. */
+export async function createInternalTokenVerifier(publicJwkJson: string, audience: ServiceAudience, issuer: TokenIssuer = GATEWAY_ISSUER) {
   const key = await importJWK(parseJwk(publicJwkJson, "public"), ALG);
   return async (token: string): Promise<InternalClaims | null> => {
     try {
       const { payload } = await jwtVerify(token, key, {
-        issuer: ISSUER,
+        issuer,
         audience,
         algorithms: [ALG],
         typ: TYPE,
@@ -91,6 +127,8 @@ export async function createInternalTokenVerifier(publicJwkJson: string, audienc
         scope: claims.data.scope,
         clerkSubject: claims.data.csub,
         userId: claims.data.uid,
+        // Present only on driver-bound tokens.
+        ...(claims.data.did ? { driverId: claims.data.did } : {}),
         requestId: claims.data.rid,
       };
     } catch {

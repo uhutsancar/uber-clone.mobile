@@ -1,30 +1,14 @@
-import { config } from "@/lib/config";
-import { Driver, MarkerData } from "@/types/type";
+import type { LatLng } from "react-native-maps";
 
-const directionsAPI = config.googleApiKey;
-
-export const generateMarkersFromData = ({
-  data,
-  userLatitude,
-  userLongitude,
-}: {
-  data: Driver[];
-  userLatitude: number;
-  userLongitude: number;
-}): MarkerData[] => {
-  return data.map((driver) => {
-    const latOffset = (Math.random() - 0.5) * 0.01; // Random offset between -0.005 and 0.005
-    const lngOffset = (Math.random() - 0.5) * 0.01; // Random offset between -0.005 and 0.005
-
-    return {
-      latitude: userLatitude + latOffset,
-      longitude: userLongitude + lngOffset,
-      title: `${driver.first_name} ${driver.last_name}`,
-      ...driver,
-    };
-  });
+/** Default map centre before the device has a fix. */
+const FALLBACK_REGION = {
+  latitude: 40.2146237,
+  longitude: 28.922387,
+  latitudeDelta: 0.01,
+  longitudeDelta: 0.01,
 };
 
+/** A region that shows the pickup, and the destination when there is one, with some padding. */
 export const calculateRegion = ({
   userLatitude,
   userLongitude,
@@ -36,14 +20,7 @@ export const calculateRegion = ({
   destinationLatitude?: number | null;
   destinationLongitude?: number | null;
 }) => {
-  if (userLatitude == null || userLongitude == null) {
-    return {
-      latitude: 40.2146237,
-      longitude: 28.922387,
-      latitudeDelta: 0.01,
-      longitudeDelta: 0.01,
-    };
-  }
+  if (userLatitude == null || userLongitude == null) return FALLBACK_REGION;
 
   if (destinationLatitude == null || destinationLongitude == null) {
     return {
@@ -59,65 +36,46 @@ export const calculateRegion = ({
   const minLng = Math.min(userLongitude, destinationLongitude);
   const maxLng = Math.max(userLongitude, destinationLongitude);
 
-  const latitudeDelta = (maxLat - minLat) * 1.3; // Adding some padding
-  const longitudeDelta = (maxLng - minLng) * 1.3; // Adding some padding
-
-  const latitude = (userLatitude + destinationLatitude) / 2;
-  const longitude = (userLongitude + destinationLongitude) / 2;
-
   return {
-    latitude,
-    longitude,
-    latitudeDelta,
-    longitudeDelta,
+    latitude: (userLatitude + destinationLatitude) / 2,
+    longitude: (userLongitude + destinationLongitude) / 2,
+    // Padding, and never a zero span when both points are the same.
+    latitudeDelta: Math.max(0.01, (maxLat - minLat) * 1.3),
+    longitudeDelta: Math.max(0.01, (maxLng - minLng) * 1.3),
   };
 };
 
-export const calculateDriverTimes = async ({
-  markers,
-  userLatitude,
-  userLongitude,
-  destinationLatitude,
-  destinationLongitude,
-}: {
-  markers: MarkerData[];
-  userLatitude: number | null;
-  userLongitude: number | null;
-  destinationLatitude: number | null;
-  destinationLongitude: number | null;
-}) => {
-  if (
-    userLatitude == null ||
-    userLongitude == null ||
-    destinationLatitude == null ||
-    destinationLongitude == null ||
-    !directionsAPI
-  )
-    return;
+/**
+ * Decodes a Google encoded polyline (the route of a server quote) into map
+ * coordinates. Malformed input stops at the last whole point instead of
+ * throwing: the route line is decoration, the price comes from the quote.
+ */
+export const decodePolyline = (encoded: string): LatLng[] => {
+  const points: LatLng[] = [];
+  let index = 0;
+  let lat = 0;
+  let lng = 0;
 
-  try {
-    const timesPromises = markers.map(async (marker) => {
-      const responseToUser = await fetch(
-        `https://maps.googleapis.com/maps/api/directions/json?origin=${marker.latitude},${marker.longitude}&destination=${userLatitude},${userLongitude}&key=${directionsAPI}`
-      );
-      const dataToUser = await responseToUser.json();
-      const timeToUser = dataToUser.routes[0].legs[0].duration.value; // Time in seconds
+  const next = (): number | null => {
+    let result = 0;
+    let shift = 0;
+    let byte: number;
+    do {
+      if (index >= encoded.length) return null;
+      byte = encoded.charCodeAt(index++) - 63;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20 && shift < 35);
+    return result & 1 ? ~(result >> 1) : result >> 1;
+  };
 
-      const responseToDestination = await fetch(
-        `https://maps.googleapis.com/maps/api/directions/json?origin=${userLatitude},${userLongitude}&destination=${destinationLatitude},${destinationLongitude}&key=${directionsAPI}`
-      );
-      const dataToDestination = await responseToDestination.json();
-      const timeToDestination =
-        dataToDestination.routes[0].legs[0].duration.value; // Time in seconds
-
-      const totalTime = (timeToUser + timeToDestination) / 60; // Total time in minutes
-      const price = (totalTime * 0.5).toFixed(2); // Calculate price based on time
-
-      return { ...marker, time: totalTime, price };
-    });
-
-    return await Promise.all(timesPromises);
-  } catch (error) {
-    console.error("Error calculating driver times:", error);
+  while (index < encoded.length) {
+    const dLat = next();
+    const dLng = next();
+    if (dLat === null || dLng === null) break;
+    lat += dLat;
+    lng += dLng;
+    points.push({ latitude: lat / 1e5, longitude: lng / 1e5 });
   }
+  return points;
 };

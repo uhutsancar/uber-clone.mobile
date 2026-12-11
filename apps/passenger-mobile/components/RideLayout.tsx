@@ -9,6 +9,7 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { icons } from "@/constants";
+import { MapProps } from "@/types/type";
 
 import Map from "./Map";
 
@@ -18,12 +19,17 @@ const RideLayout = ({
   snapPoints,
   index,
   scrollable = false,
+  map,
+  onBack,
 }: {
   title: string;
   children: React.ReactNode;
   snapPoints?: string[];
   index?: number;
   scrollable?: boolean;
+  map?: MapProps;
+  /** Defaults to going back one screen. */
+  onBack?: () => void;
 }) => {
   const bottomSheetRef = useRef<BottomSheet>(null);
   const insets = useSafeAreaInsets();
@@ -37,7 +43,7 @@ const RideLayout = ({
             style={{ top: insets.top + 12 }}
           >
             <TouchableOpacity
-              onPress={() => router.back()}
+              onPress={onBack ?? (() => router.back())}
               accessibilityRole="button"
               accessibilityLabel="Go back"
               hitSlop={8}
@@ -57,7 +63,7 @@ const RideLayout = ({
               {title || "Go Back"}
             </Text>
           </View>
-          <Map />
+          <Map {...map} />
         </View>
 
         <BottomSheet

@@ -4,6 +4,7 @@ export {
   HttpError,
   createServiceApp,
   parseBody,
+  requireDriver,
   requireInternalAuth,
   requireUser,
   startService,
@@ -11,6 +12,7 @@ export {
 export type { ServiceAppOptions } from "./http.ts";
 export {
   DELEGATED_TOKEN_HEADER,
+  GATEWAY_ISSUER,
   INTERNAL_TOKEN_HEADER,
   createInternalTokenSigner,
   createInternalTokenVerifier,
@@ -21,8 +23,30 @@ export type {
   InternalTokenSigner,
   InternalTokenVerifier,
   ServiceAudience,
+  TokenIssuer,
 } from "./internal-token.ts";
 export { ResolvedUserSchema } from "./identity-api.ts";
 export type { ResolvedUser } from "./identity-api.ts";
 export { InternalQuoteSchema } from "./pricing-api.ts";
 export type { InternalQuote } from "./pricing-api.ts";
+export {
+  DispatchContextSchema,
+  ParticipantViewSchema,
+  ReserveCommandSchema,
+  ReserveResultSchema,
+  ResolvedDriverSchema,
+  RouteMatrixRequestSchema,
+  RouteMatrixResultSchema,
+  SearchExhaustedCommandSchema,
+  ServiceCallError,
+  createServiceClient,
+} from "./marketplace-api.ts";
+export type {
+  DispatchContext,
+  ParticipantView,
+  ReserveCommand,
+  ReserveResult,
+  RouteMatrixRequest,
+  RouteMatrixResult,
+  ServiceClient,
+} from "./marketplace-api.ts";

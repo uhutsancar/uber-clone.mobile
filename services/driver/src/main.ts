@@ -13,11 +13,11 @@ const app = buildDriverApp({
   drivers,
   verifyInternal: await createInternalTokenVerifier(requireSecret(env, "INTERNAL_TOKEN_PUBLIC_JWK"), "driver"),
   ready: async () => {
-    // Not ready until migration 0009 (identity projection column) is applied.
+    // Not ready until migrations 0009 (identity projection) and 0015 (online sessions) are applied.
     const { rows } = await pool.query(
-      "SELECT 1 FROM information_schema.columns WHERE table_schema = 'fleet' AND table_name = 'drivers' AND column_name = 'identity_user_version'",
+      "SELECT count(*)::int AS n FROM information_schema.columns WHERE table_schema = 'fleet' AND table_name = 'drivers' AND column_name IN ('identity_user_version', 'session_generation')",
     );
-    if (rows.length === 0) throw new Error("fleet schema is not migrated");
+    if (rows[0]?.n !== 2) throw new Error("fleet schema is not migrated");
   },
   logLevel: env.LOG_LEVEL,
 });

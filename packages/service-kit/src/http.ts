@@ -146,6 +146,16 @@ export async function requireUser(request: FastifyRequest, verify: InternalToken
   return { ...claims, userId: claims.userId };
 }
 
+/**
+ * A driver call: the gateway resolved the user's fleet driver id and signed it
+ * into the token (driver routes only). The id is never taken from the request.
+ */
+export async function requireDriver(request: FastifyRequest, verify: InternalTokenVerifier) {
+  const claims = await requireUser(request, verify);
+  if (!claims.driverId) throw new HttpError(403, "not_a_driver", "This account is not registered as a driver");
+  return { ...claims, driverId: claims.driverId };
+}
+
 /** Listens on all interfaces and closes the app (then `cleanup`) on SIGTERM/SIGINT. */
 export async function startService(app: FastifyInstance, port: number, cleanup: () => Promise<void>) {
   app.addHook("onClose", async () => {

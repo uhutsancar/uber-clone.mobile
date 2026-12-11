@@ -1,0 +1,29 @@
+{
+  "name": "@uber-clone/realtime",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Realtime gateway: Socket.IO (Redis Streams adapter) for ride state, driver offers, live trip location and payment status. Fans out Kafka events to authorized rooms; owns no domain data.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test \"test/*.test.ts\""
+  },
+  "dependencies": {
+    "@socket.io/redis-streams-adapter": "^0.3.1",
+    "@uber-clone/contracts": "*",
+    "@uber-clone/kafka": "*",
+    "@uber-clone/service-kit": "*",
+    "fastify": "^5.12.8",
+    "ioredis": "^6.1.1",
+    "socket.io": "^4.8.4",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "~24.2.1",
+    "typescript": "~6.0.3"
+  }
+}
