@@ -78,4 +78,7 @@ test("every key of a shard shares one hash tag (one cluster slot per Lua script)
 test("config rejects unordered nearby radii", () => {
   assert.throws(() => loadMarketplaceConfig({ NEARBY_RADII_M: "2000,1000" }));
   assert.deepEqual(loadMarketplaceConfig({ NEARBY_RADII_M: "500,1500" }).nearby.radiiM, [500, 1_500]);
+  assert.deepEqual(loadMarketplaceConfig({}).nearby.radiiM, [500, 1_000, 2_000, 4_000, 8_000]);
+  assert.equal(loadMarketplaceConfig({}).gps.ackTimeoutMs, 2_000);
+  assert.throws(() => loadMarketplaceConfig({ NEARBY_RADII_M: "100,200,300,400,500,600" }));
 });

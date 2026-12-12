@@ -18,6 +18,12 @@ export interface MarketplaceConfig {
     maxSpeedMps: number;
     /** Kalman process noise (m/s): how fast the true position may drift between fixes. */
     processNoiseMps: number;
+    /**
+     * Budget for the broker ACK of an upload. Past it the producer drops the message and the
+     * driver gets 503 at once (it keeps the fixes and re-sends them; consumers dedup by event id)
+     * instead of hanging into the gateway timeout while Kafka is down.
+     */
+    ackTimeoutMs: number;
   };
   live: {
     /** Freshness of a position for matching (server receive time). */
@@ -54,9 +60,11 @@ export interface MarketplaceConfig {
 }
 
 export function loadMarketplaceConfig(env: Env): MarketplaceConfig {
-  const radii = (env.NEARBY_RADII_M ?? "1000,2000,4000,8000").split(",").map((value) => Number(value.trim()));
-  if (radii.length === 0 || radii.length > 4 || radii.some((value, index) => !Number.isInteger(value) || value < 100 || value > 20_000 || (index > 0 && value <= radii[index - 1]!))) {
-    throw new Error("NEARBY_RADII_M must be 1-4 increasing integers between 100 and 20000 (metres)");
+  // 500 m first: in dense areas GEOSEARCH cost grows with the members inside the radius
+  // (100K-driver benchmark, docs/PROGRESS.md Faz 6C: -40% Redis time per call, same results).
+  const radii = (env.NEARBY_RADII_M ?? "500,1000,2000,4000,8000").split(",").map((value) => Number(value.trim()));
+  if (radii.length === 0 || radii.length > 5 || radii.some((value, index) => !Number.isInteger(value) || value < 100 || value > 20_000 || (index > 0 && value <= radii[index - 1]!))) {
+    throw new Error("NEARBY_RADII_M must be 1-5 increasing integers between 100 and 20000 (metres)");
   }
   const matchFreshSec = intFromEnv(env, "MATCH_FRESHNESS_SECONDS", 20, 5, 120);
   const displayFreshSec = intFromEnv(env, "DISPLAY_FRESHNESS_SECONDS", 30, matchFreshSec, 300);
@@ -68,6 +76,7 @@ export function loadMarketplaceConfig(env: Env): MarketplaceConfig {
       maxAccuracyM: intFromEnv(env, "GPS_MAX_ACCURACY_M", 1_000, 50, 10_000),
       maxSpeedMps: intFromEnv(env, "GPS_MAX_SPEED_MPS", 70, 20, 150),
       processNoiseMps: intFromEnv(env, "GPS_PROCESS_NOISE_MPS", 3, 1, 20),
+      ackTimeoutMs: intFromEnv(env, "GPS_ACK_TIMEOUT_MS", 2_000, 500, 10_000),
     },
     live: {
       matchFreshSec,

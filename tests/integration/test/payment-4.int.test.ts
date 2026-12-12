@@ -34,6 +34,7 @@ import { createRideService, type RideService } from "../../../services/ride/src/
 import { createPricingClient } from "../../../services/ride/src/infrastructure/pricing-client.ts";
 import { buildRideApp } from "../../../services/ride/src/presentation/http.ts";
 import { createQuoteService } from "../../../services/routing-pricing/src/application/quotes.ts";
+import { createSurgeReader } from "../../../services/routing-pricing/src/infrastructure/surge-reader.ts";
 import type { RouteProvider } from "../../../services/routing-pricing/src/domain/route.ts";
 import { buildRoutingPricingApp } from "../../../services/routing-pricing/src/presentation/http.ts";
 import { createFakeStripe } from "./fake-stripe.ts";
@@ -92,7 +93,7 @@ before(async () => {
   );
   const pricingUrl = await listen(
     buildRoutingPricingApp({
-      createQuotes: () => createQuoteService({ pool: db.pools.pricing, routes, ttlSeconds: 300 }),
+      createQuotes: () => createQuoteService({ pool: db.pools.pricing, routes, surge: createSurgeReader({ redis: null }), ttlSeconds: 300 }),
       verifyInternal: await createInternalTokenVerifier(publicJwk, "routing-pricing"),
       createMatrix: () => null,
       takeMatrixBudget: () => true,

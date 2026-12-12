@@ -10,6 +10,7 @@ import {
   type KafkaClient,
   type Logger,
 } from "./client.ts";
+import { consumeEvent, countConsumed } from "./telemetry.ts";
 
 /** Thrown by a handler for an event that can never be applied (bad payload): it goes to the DLQ. */
 export class PermanentEventError extends Error {
@@ -27,6 +28,8 @@ export interface InboxMessage {
   offset: string;
   key: Buffer | null;
   value: Buffer | null;
+  /** Kafka headers (traceparent continues the producer's trace). */
+  headers?: Record<string, string | Buffer | (string | Buffer)[] | undefined>;
 }
 
 export type InboxResult = "processed" | "duplicate" | "dead-lettered";
@@ -120,6 +123,12 @@ export function createInboxConsumer(options: InboxConsumerOptions) {
 
   /** Applies one message; resolves once its result is durable (DB commit or DLQ ack). */
   async function process(message: InboxMessage): Promise<InboxResult> {
+    const result = await consumeEvent(options.consumerName, message.topic, message.headers, () => apply(message));
+    countConsumed(options.consumerName, message.topic, result);
+    return result;
+  }
+
+  async function apply(message: InboxMessage): Promise<InboxResult> {
     const parsed = parse(message);
     if (!parsed.ok) {
       await deadLetter(message, parsed.reason);
@@ -184,7 +193,7 @@ export function createInboxConsumer(options: InboxConsumerOptions) {
       if (!running) return;
       await consumer.run({
         eachMessage: async ({ topic, partition, message }) => {
-          await process({ topic, partition, offset: message.offset, key: message.key, value: message.value });
+          await process({ topic, partition, offset: message.offset, key: message.key, value: message.value, headers: message.headers });
           await consumer.commitOffsets([{ topic, partition, offset: (BigInt(message.offset) + 1n).toString() }]);
         },
       });

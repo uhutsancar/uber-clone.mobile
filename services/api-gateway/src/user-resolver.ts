@@ -35,7 +35,7 @@ export function createUserResolver(options: UserResolverOptions): UserResolver {
     if (hit && hit.expiresAt > Date.now()) return { userId: hit.userId, state: hit.state };
     cache.delete(clerkSubject);
 
-    const token = await options.sign({ audience: "identity", scope: "users:resolve", clerkSubject, requestId });
+    const token = options.sign({ audience: "identity", scope: "users:resolve", clerkSubject, requestId });
     let response: Response;
     try {
       response = await fetchImpl(`${options.identityOrigin}/internal/v1/users/resolve`, {

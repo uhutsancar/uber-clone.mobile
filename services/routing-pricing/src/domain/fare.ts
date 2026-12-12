@@ -53,3 +53,18 @@ export function computeFare(card: RateCard, distanceM: number, durationSec: numb
   }
   return { amountMinor: Math.max(subtotal, card.minimumMinor), breakdown };
 }
+
+/**
+ * Adds the surge line to a fare: one rounding on the whole fare (minimum
+ * included), so the breakdown still adds up to the total. 1000 = no surge.
+ */
+export function applySurge(fare: { amountMinor: number; breakdown: FareLine[] }, multiplierMilli: number) {
+  if (!Number.isSafeInteger(multiplierMilli) || multiplierMilli < 1000 || multiplierMilli > 10_000) throw new RangeError("multiplier out of range");
+  if (multiplierMilli === 1000) return fare;
+  const line = Number(divideRoundHalfUp(BigInt(fare.amountMinor) * BigInt(multiplierMilli - 1000), 1000n));
+  if (line === 0) return fare;
+  return {
+    amountMinor: fare.amountMinor + line,
+    breakdown: [...fare.breakdown, { code: "SURGE" as const, amountMinor: line, multiplierMilli }],
+  };
+}

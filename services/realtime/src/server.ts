@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Server as HttpServer } from "node:http";
 
+import { metrics } from "@opentelemetry/api";
 import {
   EventEnvelopeSchema,
   GpsTelemetrySchema,
@@ -101,6 +102,10 @@ export function createRealtimeServer(deps: {
     connectionStateRecovery: { maxDisconnectionDuration: 2 * 60_000, skipMiddlewares: false },
     ...(deps.adapter ? { adapter: deps.adapter } : {}),
   });
+  metrics
+    .getMeter("realtime")
+    .createObservableGauge("realtime.sockets", { description: "Connected sockets on this replica" })
+    .addCallback((result) => result.observe(io.engine.clientsCount));
 
   async function claimTicket(ticket: unknown) {
     if (typeof ticket !== "string" || ticket.length > 4_096) return null;

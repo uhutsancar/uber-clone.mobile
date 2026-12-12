@@ -152,9 +152,14 @@ export interface LiveSnapshotRow extends PresenceRow {
   };
 }
 
+/** Below every real driver id: the keyset cursor of the first page. */
+const FIRST_PAGE = "00000000-0000-0000-0000-000000000000";
+
 /**
  * Rebuild input of one region: drivers that are online or on a trip with a
- * snapshot fresh enough for the browse map, in driver id pages (keyset).
+ * snapshot fresh enough for the browse map, in driver id pages (keyset). The
+ * cursor bounds both join sides, so every page starts at its cursor in both
+ * indexes (an `IS NULL OR >` cursor rescanned from the start: O(n²) at 100K).
  */
 export async function liveSnapshotsPage(db: Db, regionId: string, freshSec: number, after: string | null, limit: number): Promise<LiveSnapshotRow[]> {
   const { rows } = await db.query(
@@ -167,10 +172,10 @@ export async function liveSnapshotsPage(db: Db, regionId: string, freshSec: numb
      JOIN location.driver_location_snapshots s ON s.driver_id = p.driver_id
      WHERE (p.online OR p.busy_ride_id IS NOT NULL)
        AND s.region_id = $1 AND s.received_at > now() - make_interval(secs => $2)
-       AND ($3::uuid IS NULL OR p.driver_id > $3::uuid)
+       AND p.driver_id > $3::uuid AND s.driver_id > $3::uuid
      ORDER BY p.driver_id
      LIMIT $4`,
-    [regionId, freshSec, after, limit],
+    [regionId, freshSec, after ?? FIRST_PAGE, limit],
   );
   return rows.map((row) => ({
     ...toPresence(row),

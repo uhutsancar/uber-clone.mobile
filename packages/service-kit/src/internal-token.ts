@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { createPrivateKey, randomUUID, sign as signBytes } from "node:crypto";
 
-import { SignJWT, importJWK, jwtVerify, type JWK } from "jose";
+import { importJWK, jwtVerify, type JWK } from "jose";
 import { z } from "zod";
 
 import { ConfigError } from "./env.ts";
@@ -92,19 +92,36 @@ function parseJwk(json: string, kind: "private" | "public"): JWK {
   return jwk;
 }
 
+const HEADER = Buffer.from(JSON.stringify({ alg: ALG, typ: TYPE })).toString("base64url");
+
+/**
+ * Signs with node:crypto directly: Ed25519 signing is a few microseconds of synchronous work, while the
+ * WebCrypto path (jose SignJWT) pays an async crypto job and promise chain per token. The gateway signs
+ * one token per request, so this sat on its hot path. Verification stays on jose.
+ */
 export async function createInternalTokenSigner(privateJwkJson: string, issuer: TokenIssuer = GATEWAY_ISSUER) {
-  const key = await importJWK(parseJwk(privateJwkJson, "private"), ALG);
-  return (claims: InternalClaims): Promise<string> =>
-    new SignJWT({ scope: claims.scope, csub: claims.clerkSubject, uid: claims.userId, did: claims.driverId, rid: claims.requestId })
-      .setProtectedHeader({ alg: ALG, typ: TYPE })
-      .setIssuer(issuer)
-      .setAudience(claims.audience)
-      // EdDSA signatures are deterministic: without a unique id, two tokens with the same claims in one
-      // second would be identical (a single-use realtime ticket would then look reused).
-      .setJti(randomUUID())
-      .setIssuedAt()
-      .setExpirationTime(`${TTL_SECONDS}s`)
-      .sign(key);
+  const key = createPrivateKey({ key: parseJwk(privateJwkJson, "private") as Record<string, string>, format: "jwk" });
+  return (claims: InternalClaims): string => {
+    const iat = Math.floor(Date.now() / 1000);
+    const payload = Buffer.from(
+      JSON.stringify({
+        scope: claims.scope,
+        csub: claims.clerkSubject,
+        uid: claims.userId,
+        did: claims.driverId,
+        rid: claims.requestId,
+        iss: issuer,
+        aud: claims.audience,
+        // EdDSA signatures are deterministic: without a unique id, two tokens with the same claims in one
+        // second would be identical (a single-use realtime ticket would then look reused).
+        jti: randomUUID(),
+        iat,
+        exp: iat + TTL_SECONDS,
+      }),
+    ).toString("base64url");
+    const input = `${HEADER}.${payload}`;
+    return `${input}.${signBytes(null, Buffer.from(input), key).toString("base64url")}`;
+  };
 }
 
 /** Verifies tokens of one issuer (its public key) for this service's audience. */

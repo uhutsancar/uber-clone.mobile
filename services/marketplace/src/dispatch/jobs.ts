@@ -1,7 +1,13 @@
+import { metrics } from "@opentelemetry/api";
 import type { EventEnvelope } from "@uber-clone/contracts";
 import { PermanentEventError } from "@uber-clone/kafka";
 import type pg from "pg";
 import { z } from "zod";
+
+/** Dispatch job transitions (state, reason): match rate, retries and exhaustion on dashboards. */
+const transitions = metrics.getMeter("marketplace").createCounter("dispatch.job.transitions", { description: "Dispatch job state changes by reason" });
+/** Reasons are codes (no ids); anything unusual is bucketed so the label set stays small. */
+const reasonLabel = (reason: string | null) => (reason === null ? "none" : /^[a-z_]{1,40}$/.test(reason) ? reason : "other");
 
 /** A claimed dispatch job (dispatch.dispatch_jobs), leased to one worker. */
 export interface ClaimedJob {
@@ -121,6 +127,7 @@ export async function savePickup(pool: pg.Pool, job: ClaimedJob, pickup: { lat: 
 }
 
 export async function markOffered(pool: pg.Pool, job: ClaimedJob, offer: { offerId: string; driverId: string; reconcileAt: Date }) {
+  transitions.add(1, { state: "OFFERED", reason: "none" });
   const { rowCount } = await pool.query(
     `UPDATE dispatch.dispatch_jobs SET state = 'OFFERED', current_offer_id = $3, current_driver_id = $4,
        tried_driver_ids = array_append(tried_driver_ids, $4::uuid), offers_made = offers_made + 1, next_run_at = $5,
@@ -141,6 +148,7 @@ export async function markWaiting(pool: pg.Pool, job: ClaimedJob, recheckAt: Dat
 }
 
 export async function markRetry(pool: pg.Pool, job: ClaimedJob, delayMs: number, error: string | null) {
+  transitions.add(1, { state: "RETRY", reason: reasonLabel(error) });
   await pool.query(
     `UPDATE dispatch.dispatch_jobs SET state = 'RETRY', next_run_at = now() + make_interval(secs => $3), last_error = $4,
        lease_token = NULL, lease_until = NULL, version = version + 1, updated_at = now()
@@ -150,6 +158,7 @@ export async function markRetry(pool: pg.Pool, job: ClaimedJob, delayMs: number,
 }
 
 export async function markFinished(pool: pg.Pool, job: ClaimedJob, state: "ASSIGNED" | "CANCELED" | "EXHAUSTED", error: string | null = null) {
+  transitions.add(1, { state, reason: reasonLabel(error) });
   await pool.query(
     `UPDATE dispatch.dispatch_jobs SET state = $3, last_error = $4, lease_token = NULL, lease_until = NULL, version = version + 1, updated_at = now()
      WHERE ride_id = $1 AND lease_token = $2`,

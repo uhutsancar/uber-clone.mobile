@@ -106,7 +106,7 @@ export function buildGateway(deps: GatewayDeps) {
       if (route.actor === "driver" && !driverId) throw new HttpError(403, "not_a_driver", "This account is not registered as a driver");
       if (route.upstream === "gateway") {
         // Realtime ticket: a 30 s token for the socket handshake, bound to the user (and driver).
-        const ticket = await deps.signInternal({
+        const ticket = deps.signInternal({
           audience: "realtime",
           scope: "realtime:connect",
           clerkSubject: subject,
@@ -117,7 +117,7 @@ export function buildGateway(deps: GatewayDeps) {
         reply.header("cache-control", "no-store");
         return reply.code(201).send({ ticket, expiresAt: new Date(Date.now() + 30_000).toISOString() });
       }
-      headers[INTERNAL_TOKEN_HEADER] = await deps.signInternal({
+      headers[INTERNAL_TOKEN_HEADER] = deps.signInternal({
         audience: route.upstream,
         scope: "user",
         clerkSubject: subject,
@@ -126,7 +126,7 @@ export function buildGateway(deps: GatewayDeps) {
         requestId: request.id,
       });
       if (route.delegate) {
-        headers[DELEGATED_TOKEN_HEADER] = await deps.signInternal({
+        headers[DELEGATED_TOKEN_HEADER] = deps.signInternal({
           audience: route.delegate.audience,
           scope: route.delegate.scope,
           clerkSubject: subject,

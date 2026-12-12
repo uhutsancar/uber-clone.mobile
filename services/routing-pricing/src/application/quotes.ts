@@ -2,12 +2,14 @@ import { createHash } from "node:crypto";
 
 import { QuoteSchema, type Quote, type QuoteRequest } from "@uber-clone/contracts";
 import { appendOutboxEvent, withTransaction } from "@uber-clone/db";
+import { marketCell } from "@uber-clone/geo";
 import type { InternalQuote } from "@uber-clone/service-kit";
 import type pg from "pg";
 
-import { MAX_DISTANCE_M, MAX_DURATION_SEC, RATE_CARDS, computeFare } from "../domain/fare.ts";
+import { MAX_DISTANCE_M, MAX_DURATION_SEC, RATE_CARDS, applySurge, computeFare } from "../domain/fare.ts";
 import { RouteUnavailableError, type RouteProvider } from "../domain/route.ts";
 import * as quotes from "../infrastructure/quote-repository.ts";
+import type { SurgeReader } from "../infrastructure/surge-reader.ts";
 
 export type QuoteFailure = "route_unavailable" | "route_not_found" | "route_too_long";
 
@@ -30,11 +32,13 @@ function routeHash(request: QuoteRequest) {
     .digest("hex");
 }
 
-export function createQuoteService(deps: { pool: pg.Pool; routes: RouteProvider | null; ttlSeconds: number }) {
+export function createQuoteService(deps: { pool: pg.Pool; routes: RouteProvider | null; surge: SurgeReader; ttlSeconds: number }) {
   return {
     /** Prices a real route with the current rate card; the quote and QuoteCreated commit together. */
     async create(riderId: string, request: QuoteRequest, correlationId: string): Promise<Quote> {
       if (!deps.routes) throw new QuoteError("route_unavailable");
+      // The multiplier of the pickup's H3 market cell, read while the route is computed.
+      const surgeReading = deps.surge(request.category, marketCell(request.pickup.lat, request.pickup.lon));
       let route;
       try {
         route = await deps.routes.computeRoute(request.pickup, request.dropoff);
@@ -46,7 +50,8 @@ export function createQuoteService(deps: { pool: pg.Pool; routes: RouteProvider 
       if (route.distanceM > MAX_DISTANCE_M || route.durationSec > MAX_DURATION_SEC) throw new QuoteError("route_too_long");
 
       const card = RATE_CARDS[request.category];
-      const fare = computeFare(card, route.distanceM, route.durationSec);
+      const surge = await surgeReading;
+      const fare = applySurge(computeFare(card, route.distanceM, route.durationSec), surge.multiplierMilli);
       const quote: quotes.NewQuote = {
         riderId,
         category: request.category,
@@ -57,7 +62,7 @@ export function createQuoteService(deps: { pool: pg.Pool; routes: RouteProvider 
         distanceM: route.distanceM,
         durationSec: route.durationSec,
         pricingVersion: card.version,
-        surgeVersion: null,
+        surgeVersion: surge.version,
         providerSource: deps.routes.source,
         routeHash: routeHash(request),
         pickup: { lat: request.pickup.lat, lon: request.pickup.lon, address: request.pickup.address ?? null },
@@ -85,6 +90,8 @@ export function createQuoteService(deps: { pool: pg.Pool; routes: RouteProvider 
             distanceM: quote.distanceM,
             durationSec: quote.durationSec,
             pricingVersion: quote.pricingVersion,
+            surgeVersion: quote.surgeVersion,
+            surgeMultiplierMilli: surge.multiplierMilli,
           },
         });
         return inserted;
@@ -100,6 +107,7 @@ export function createQuoteService(deps: { pool: pg.Pool; routes: RouteProvider 
         durationSec: quote.durationSec,
         pricingVersion: quote.pricingVersion,
         surgeVersion: quote.surgeVersion,
+        surgeMultiplier: surge.multiplierMilli / 1000,
         expiresAt: saved.expiresAt.toISOString(),
         route: { source: quote.providerSource, polyline: route.polyline },
       });

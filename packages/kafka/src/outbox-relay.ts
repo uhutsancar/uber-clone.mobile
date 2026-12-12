@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { metrics } from "@opentelemetry/api";
 import { OUTBOX_SCHEMAS } from "@uber-clone/db";
 import type pg from "pg";
 
@@ -11,6 +12,7 @@ import {
   type KafkaClient,
   type Logger,
 } from "./client.ts";
+import { countPublished, publishEvent } from "./telemetry.ts";
 
 export interface ClaimedEvent {
   eventId: string;
@@ -73,6 +75,19 @@ export function createOutboxRelay(options: OutboxRelayOptions) {
   let running = false;
   let loop: Promise<void> | null = null;
   let lastAlertCheck = 0;
+  // Observed by the outbox gauges (refreshed with the backlog check, one query per 15 s).
+  let lastBacklog: { pending: number; failed: number; oldestUnpublishedSec: number } | null = null;
+  const meter = metrics.getMeter("@uber-clone/kafka");
+  const labels = { schema: options.schema };
+  meter.createObservableGauge("outbox.pending", { description: "Unpublished outbox rows (PENDING/LEASED)" }).addCallback((r) => {
+    if (lastBacklog) r.observe(lastBacklog.pending, labels);
+  });
+  meter.createObservableGauge("outbox.failed", { description: "Quarantined outbox rows (FAILED)" }).addCallback((r) => {
+    if (lastBacklog) r.observe(lastBacklog.failed, labels);
+  });
+  meter.createObservableGauge("outbox.oldest_unpublished", { unit: "s", description: "Age of the oldest unpublished outbox row" }).addCallback((r) => {
+    if (lastBacklog) r.observe(lastBacklog.oldestUnpublishedSec, labels);
+  });
 
   const claimSql = `
     WITH next AS (
@@ -118,26 +133,34 @@ export function createOutboxRelay(options: OutboxRelayOptions) {
     // One event per aggregate per batch, so parallel sends cannot reorder an aggregate.
     return Promise.all(
       events.map(async (event): Promise<PublishOutcome> => {
+        // The stored trace context travels as a header (traceparent), not in the event body.
+        const { traceContext, ...envelope } = event.envelope;
         try {
-          await producer.send({
-            topic: event.topic,
-            messages: [
-              {
-                key: event.key,
-                value: JSON.stringify(event.envelope),
-                headers: {
-                  "event-id": event.eventId,
-                  "event-type": event.eventType,
-                  "schema-version": String(event.envelope.schemaVersion),
-                  "correlation-id": String(event.envelope.correlationId),
+          await publishEvent(event.topic, traceContext, (trace) =>
+            producer.send({
+              topic: event.topic,
+              messages: [
+                {
+                  key: event.key,
+                  value: JSON.stringify(envelope),
+                  headers: {
+                    ...trace,
+                    "event-id": event.eventId,
+                    "event-type": event.eventType,
+                    "schema-version": String(envelope.schemaVersion),
+                    "correlation-id": String(envelope.correlationId),
+                  },
                 },
-              },
-            ],
-          });
+              ],
+            }),
+          );
+          countPublished(options.schema, "ok");
           return { event, ok: true };
         } catch (error) {
           const description = describeError(error);
-          return { event, ok: false, poison: POISON.test(description), error: description };
+          const poison = POISON.test(description);
+          countPublished(options.schema, poison ? "poison" : "retry");
+          return { event, ok: false, poison, error: description };
         }
       }),
     );
@@ -201,9 +224,10 @@ export function createOutboxRelay(options: OutboxRelayOptions) {
   }
 
   async function alertIfBehind() {
-    if (Date.now() - lastAlertCheck < 30_000) return;
+    if (Date.now() - lastAlertCheck < 15_000) return;
     lastAlertCheck = Date.now();
     const state = await backlog();
+    lastBacklog = state;
     if (state.failed > 0 || state.oldestUnpublishedSec > alertAfterSec) {
       options.log.warn({ schema: options.schema, ...state }, "outbox backlog needs attention");
     }

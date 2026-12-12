@@ -44,6 +44,11 @@ const ConfirmRide = () => {
 
   const flow = usePaymentFlow({ quoteId: quote.data?.quoteId ?? null, cardId: card?.id ?? null, onQuoteExpired: () => void quote.refetch() });
   const price = quote.data ? format.money(quote.data.amountMinor, quote.data.currency) : undefined;
+  // Server-priced surge, already part of the total: shown openly, never computed here.
+  const surge =
+    quote.data && quote.data.surgeMultiplier > 1
+      ? t.confirm.surge(quote.data.surgeMultiplier.toLocaleString(t.locale, { minimumFractionDigits: 1, maximumFractionDigits: 2 }))
+      : null;
 
   const problem = !config.apiBaseUrl
     ? t.confirm.notConfigured
@@ -88,7 +93,7 @@ const ConfirmRide = () => {
       <View
         accessibilityRole="radio"
         accessibilityState={{ checked: true }}
-        accessibilityLabel={[t.confirm.standard, price, quote.data ? t.confirm.tripTime(format.duration(quote.data.durationSec)) : null, t.confirm.drivers(nearbyCount)]
+        accessibilityLabel={[t.confirm.standard, price, surge, quote.data ? t.confirm.tripTime(format.duration(quote.data.durationSec)) : null, t.confirm.drivers(nearbyCount)]
           .filter(Boolean)
           .join(", ")}
         style={{
@@ -110,6 +115,11 @@ const ConfirmRide = () => {
           <Text variant="caption" tone="muted" numberOfLines={2} style={{ marginTop: 2 }}>
             {[quote.data ? t.confirm.tripTime(format.duration(quote.data.durationSec)) : null, t.confirm.drivers(nearbyCount)].filter(Boolean).join(" · ")}
           </Text>
+          {surge ? (
+            <Text variant="caption" style={{ marginTop: 2, color: c.warning }}>
+              {surge}
+            </Text>
+          ) : null}
         </View>
         {price ? (
           <Text variant="headline" numeric>

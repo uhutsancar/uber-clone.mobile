@@ -26,7 +26,7 @@ export function createDriverResolver(options: {
     const hit = cache.get(userId);
     if (hit && hit.until > Date.now()) return hit.driverId;
     cache.delete(userId);
-    const token = await options.sign({ audience: "driver", scope: "drivers:resolve", clerkSubject, userId, requestId });
+    const token = options.sign({ audience: "driver", scope: "drivers:resolve", clerkSubject, userId, requestId });
     let response: Response;
     try {
       response = await fetchImpl(`${options.driverOrigin}/internal/v1/drivers/resolve`, {

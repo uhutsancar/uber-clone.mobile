@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { metrics } from "@opentelemetry/api";
 import pg from "pg";
 
 import type { DbConfig } from "./config.ts";
@@ -26,7 +27,20 @@ export function createPool(config: DbConfig): pg.Pool {
   pool.on("error", (error: Error & { code?: string }) => {
     console.error(JSON.stringify({ level: "error", msg: "idle postgres client error", code: error.code ?? "unknown" }));
   });
+  observePool(pool, config.applicationName);
   return pool;
+}
+
+/** Pool saturation (semantic-convention names): used vs idle connections and waiting checkouts. */
+function observePool(pool: pg.Pool, name: string) {
+  const meter = metrics.getMeter("@uber-clone/db");
+  meter.createObservableGauge("db.client.connection.count", { description: "Connections by state" }).addCallback((result) => {
+    result.observe(pool.totalCount - pool.idleCount, { "db.client.connection.pool.name": name, "db.client.connection.state": "used" });
+    result.observe(pool.idleCount, { "db.client.connection.pool.name": name, "db.client.connection.state": "idle" });
+  });
+  meter.createObservableGauge("db.client.connection.pending_requests", { description: "Checkouts waiting for a connection" }).addCallback((result) => {
+    result.observe(pool.waitingCount, { "db.client.connection.pool.name": name });
+  });
 }
 
 export type IsolationLevel = "READ COMMITTED" | "REPEATABLE READ" | "SERIALIZABLE";

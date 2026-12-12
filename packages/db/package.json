@@ -16,6 +16,7 @@
     "migrate": "node src/cli.ts migrate"
   },
   "dependencies": {
+    "@opentelemetry/api": "~1.10.0",
     "pg": "^8.23.1"
   },
   "devDependencies": {

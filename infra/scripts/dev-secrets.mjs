@@ -6,6 +6,7 @@
 //     PAYMENT_DATABASE_URL / LOCATION_DATABASE_URL / DISPATCH_DATABASE_URL
 //     (own login per service, random password,
 //     same host and database as DATABASE_URL); then run `npm run db:logins`
+//   - GRAFANA_ADMIN_PASSWORD (Faz 6B ops profile)
 // Only generated secret values are written: no comments or empty placeholders
 // (names live in .env.example). Existing lines are never changed or removed. Usage: node infra/scripts/dev-secrets.mjs [path/to/.env]
 import { generateKeyPairSync, randomBytes } from "node:crypto";
@@ -54,6 +55,9 @@ for (const [name, login] of [
   url.password = randomBytes(24).toString("hex");
   add(name, url.toString());
 }
+
+// Grafana admin login of the ops profile (user "admin").
+if (missing("GRAFANA_ADMIN_PASSWORD")) add("GRAFANA_ADMIN_PASSWORD", randomBytes(18).toString("base64url"));
 
 if (lines.length > 0) {
   appendFileSync(file, `${text.endsWith("\n") ? "" : "\n"}${lines.join("\n")}\n`);

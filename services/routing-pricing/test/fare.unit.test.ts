@@ -33,3 +33,17 @@ test("no float drift: $19.95-style amounts stay exact and inputs must be non-neg
     assert.throws(() => computeFare(card, distance!, duration!), RangeError);
   }
 });
+
+test("surge is one integer line on the whole fare (minimum included); x1.0 adds nothing; bad multipliers are refused", async () => {
+  const { applySurge } = await import("../src/domain/fare.ts");
+  const base = computeFare(card, 12_345, 1_499);
+  assert.equal(applySurge(base, 1000), base);
+  // 2481 * 0.25 = 620.25 -> 620
+  const surged = applySurge(base, 1250);
+  assert.deepEqual(surged.breakdown.at(-1), { code: "SURGE", amountMinor: 620, multiplierMilli: 1250 });
+  assert.equal(surged.amountMinor, 3101);
+  assert.equal(sum(surged.breakdown), surged.amountMinor);
+  const minimum = applySurge(computeFare(card, 500, 60), 1500);
+  assert.equal(minimum.amountMinor, 900);
+  for (const bad of [999, 10_001, 1250.5, Number.NaN]) assert.throws(() => applySurge(base, bad), RangeError);
+});

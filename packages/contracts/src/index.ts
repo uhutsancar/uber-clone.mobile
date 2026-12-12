@@ -15,11 +15,13 @@ export {
   RIDES_TOPIC,
   RIDE_EVENT_TYPES,
   RideCreatedPayloadSchema,
+  RideRequestedPayloadSchema,
   RideTransitionPayloadSchema,
   type PaymentEventPayload,
   type PaymentEventType,
   type RideCreatedPayload,
   type RideEventType,
+  type RideRequestedPayload,
   type RideTransitionPayload,
 } from "./events.ts";
 export {

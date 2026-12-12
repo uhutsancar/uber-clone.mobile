@@ -1,4 +1,4 @@
 {
   "extends": "../../tsconfig.server.json",
-  "include": ["test", "restart", "sandbox", "stripe"]
+  "include": ["test", "restart", "sandbox", "stripe", "perf"]
 }

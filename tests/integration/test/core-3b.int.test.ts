@@ -27,6 +27,7 @@ import { createRideService, type RideService } from "../../../services/ride/src/
 import { createPricingClient } from "../../../services/ride/src/infrastructure/pricing-client.ts";
 import { buildRideApp } from "../../../services/ride/src/presentation/http.ts";
 import { createQuoteService } from "../../../services/routing-pricing/src/application/quotes.ts";
+import { createSurgeReader } from "../../../services/routing-pricing/src/infrastructure/surge-reader.ts";
 import { RouteUnavailableError, type RouteProvider, type RouteResult } from "../../../services/routing-pricing/src/domain/route.ts";
 import { buildRoutingPricingApp } from "../../../services/routing-pricing/src/presentation/http.ts";
 import { call, createClerkIssuer, createTestDatabase, listen } from "./harness.ts";
@@ -73,7 +74,7 @@ before(async () => {
   );
   pricingUrl = await listen(
     buildRoutingPricingApp({
-      createQuotes: () => createQuoteService({ pool: db.pools.pricing, routes, ttlSeconds: 120 }),
+      createQuotes: () => createQuoteService({ pool: db.pools.pricing, routes, surge: createSurgeReader({ redis: null }), ttlSeconds: 120 }),
       verifyInternal: await createInternalTokenVerifier(publicJwk, "routing-pricing"),
       createMatrix: () => null,
       takeMatrixBudget: () => true,
@@ -352,15 +353,15 @@ test("service boundaries: delegated token, internal quote access, schema isolati
   const direct = await call(rideUrl, "/v1/rides", {
     method: "POST",
     json: { quoteId: q.quoteId },
-    headers: { [INTERNAL_TOKEN_HEADER]: await sign("ride", "user"), "idempotency-key": randomUUID() },
+    headers: { [INTERNAL_TOKEN_HEADER]: sign("ride", "user"), "idempotency-key": randomUUID() },
   });
   assert.equal(direct.status, 401);
 
   const internalQuote = (headers: Record<string, string>) => call(pricingUrl, `/internal/v1/quotes/${q.quoteId}`, { headers });
-  assert.equal((await internalQuote({ [INTERNAL_TOKEN_HEADER]: await sign("routing-pricing", "user") })).status, 401);
-  assert.equal((await internalQuote({ [INTERNAL_TOKEN_HEADER]: await sign("routing-pricing", "quotes:read", randomUUID()) })).status, 404);
-  assert.equal((await internalQuote({ [INTERNAL_TOKEN_HEADER]: await sign("routing-pricing", "quotes:read") })).body.quoteId, q.quoteId);
-  assert.equal((await internalQuote({ [DELEGATED_TOKEN_HEADER]: await sign("routing-pricing", "quotes:read") })).status, 401);
+  assert.equal((await internalQuote({ [INTERNAL_TOKEN_HEADER]: sign("routing-pricing", "user") })).status, 401);
+  assert.equal((await internalQuote({ [INTERNAL_TOKEN_HEADER]: sign("routing-pricing", "quotes:read", randomUUID()) })).status, 404);
+  assert.equal((await internalQuote({ [INTERNAL_TOKEN_HEADER]: sign("routing-pricing", "quotes:read") })).body.quoteId, q.quoteId);
+  assert.equal((await internalQuote({ [DELEGATED_TOKEN_HEADER]: sign("routing-pricing", "quotes:read") })).status, 401);
 
   await assert.rejects(db.pools.ride.query("SELECT 1 FROM pricing.fare_quotes LIMIT 1"), { code: "42501" });
   await assert.rejects(db.pools.pricing.query("SELECT 1 FROM rides.rides LIMIT 1"), { code: "42501" });
@@ -371,7 +372,7 @@ test("service boundaries: delegated token, internal quote access, schema isolati
     storeReady: async () => false,
     logLevel: "warn",
   });
-  const notReady = await call(await listen(unmigrated, apps), "/v1/me/rides", { headers: { [INTERNAL_TOKEN_HEADER]: await sign("ride", "user") } });
+  const notReady = await call(await listen(unmigrated, apps), "/v1/me/rides", { headers: { [INTERNAL_TOKEN_HEADER]: sign("ride", "user") } });
   assert.equal(notReady.body.code, "rides_unavailable");
 
   const doc = (await call(gateway, "/v1/openapi.json")).body;

@@ -17,6 +17,7 @@ COPY packages/db/package.json packages/db/
 COPY packages/service-kit/package.json packages/service-kit/
 COPY packages/kafka/package.json packages/kafka/
 COPY packages/geo/package.json packages/geo/
+COPY packages/telemetry/package.json packages/telemetry/
 COPY services/api-gateway/package.json services/api-gateway/
 COPY services/identity/package.json services/identity/
 COPY services/driver/package.json services/driver/
@@ -25,16 +26,19 @@ COPY services/ride/package.json services/ride/
 COPY services/payment/package.json services/payment/
 COPY services/marketplace/package.json services/marketplace/
 COPY services/realtime/package.json services/realtime/
+COPY services/analytics/package.json services/analytics/
 COPY tools/infra-smoke/package.json tools/infra-smoke/
 COPY tests/integration/package.json tests/integration/
 
+# Every service image also gets the OpenTelemetry preload (@uber-clone/telemetry).
 FROM manifests AS deps
 ARG WORKSPACE
 RUN test -n "$WORKSPACE" \
- && npm ci --workspace "$WORKSPACE" --include-workspace-root=false --omit=dev --no-audit --no-fund \
+ && npm ci --workspace "$WORKSPACE" --workspace @uber-clone/telemetry --include-workspace-root=false --omit=dev --no-audit --no-fund \
  && mkdir -p services/api-gateway/node_modules services/identity/node_modules services/driver/node_modules \
              services/routing-pricing/node_modules services/ride/node_modules services/payment/node_modules \
-             services/marketplace/node_modules services/realtime/node_modules packages/geo/node_modules
+             services/marketplace/node_modules services/realtime/node_modules services/analytics/node_modules \
+             packages/geo/node_modules packages/telemetry/node_modules
 
 FROM ${NODE_IMAGE} AS runtime
 ARG SERVICE_DIR
@@ -52,14 +56,21 @@ COPY packages/kafka/package.json packages/kafka/
 COPY packages/kafka/src packages/kafka/src
 COPY packages/geo/package.json packages/geo/
 COPY packages/geo/src packages/geo/src
+COPY --from=deps /app/packages/telemetry/node_modules ./packages/telemetry/node_modules
+COPY packages/telemetry/package.json packages/telemetry/
+COPY packages/telemetry/src packages/telemetry/src
 COPY ${SERVICE_DIR}/package.json ${SERVICE_DIR}/
 COPY ${SERVICE_DIR}/src ${SERVICE_DIR}/src
 ENV SERVICE_DIR=${SERVICE_DIR}
 USER node
-CMD ["sh", "-c", "exec node \"$SERVICE_DIR/src/main.ts\""]
+# Telemetry is preloaded but stays off unless OTEL_EXPORTER_OTLP_ENDPOINT is set.
+# Under a 256 MiB limit V8 sizes the young generation from the small heap, so request garbage is
+# promoted and scavenged constantly (the 6C gateway CPU profile spent ~23% in GC). A 16 MiB semi-space
+# keeps short-lived request objects in the young generation.
+CMD ["sh", "-c", "exec node --max-semi-space-size=16 --import @uber-clone/telemetry/register \"$SERVICE_DIR/src/main.ts\""]
 
 FROM manifests AS test-deps
-RUN npm ci --workspace @uber-clone/integration-tests --include-workspace-root=false --no-audit --no-fund
+RUN npm ci --workspace @uber-clone/integration-tests --workspace @uber-clone/telemetry --include-workspace-root=false --no-audit --no-fund
 
 FROM test-deps AS test
 COPY packages/contracts/src packages/contracts/src
@@ -71,7 +82,12 @@ COPY packages/kafka/tsconfig.json packages/kafka/
 COPY packages/geo/src packages/geo/src
 COPY packages/geo/test packages/geo/test
 COPY packages/geo/tsconfig.json packages/geo/
+COPY packages/telemetry/src packages/telemetry/src
+COPY packages/telemetry/tsconfig.json packages/telemetry/
 COPY services services
 COPY tests/integration tests/integration
+COPY infra/kafka/topics.txt infra/kafka/topics.txt
+# Mount point of the perf-state volume (a new named volume takes this ownership).
+RUN mkdir /perf && chown node:node /perf
 USER node
-CMD ["sh", "-c", "set -e; for p in packages/service-kit packages/kafka packages/geo services/api-gateway services/identity services/driver services/routing-pricing services/ride services/payment services/marketplace services/realtime tests/integration; do npx tsc --noEmit -p $p/tsconfig.json; echo \"typecheck ok: $p\"; done; node --test --test-concurrency=1 --test-timeout=180000 'packages/service-kit/test/*.test.ts' 'packages/geo/test/*.test.ts' 'services/*/test/*.test.ts' 'tests/integration/test/*.test.ts'"]
+CMD ["sh", "-c", "set -e; for p in packages/service-kit packages/kafka packages/geo packages/telemetry services/api-gateway services/identity services/driver services/routing-pricing services/ride services/payment services/marketplace services/realtime services/analytics tests/integration; do npx tsc --noEmit -p $p/tsconfig.json; echo \"typecheck ok: $p\"; done; node --test --test-concurrency=1 --test-timeout=180000 'packages/service-kit/test/*.test.ts' 'packages/geo/test/*.test.ts' 'services/*/test/*.test.ts' 'tests/integration/test/*.test.ts'"]

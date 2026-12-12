@@ -22,6 +22,6 @@ if (off.length > 0) console.log(`Optional secrets not set (features off): ${off.
 
 const compose = (...args) => spawnSync("docker", ["compose", "--profile", "core", ...args], { stdio: "inherit", env }).status ?? 1;
 
-let status = compose("up", "-d", "--build", "ride", "payment", "marketplace");
+let status = compose("up", "-d", "--build", "ride", "payment", "marketplace", "analytics");
 if (status === 0) status = compose("up", "-d", "--build", "--wait", "api-gateway", "identity", "driver", "routing-pricing", "realtime");
 process.exit(status);

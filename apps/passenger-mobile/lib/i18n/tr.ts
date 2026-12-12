@@ -103,6 +103,7 @@ export const tr: Dictionary = {
     standard: "Standart",
     tripTime: (t) => `${t} yolculuk`,
     drivers: (n) => (n === null ? "Sürücüler kontrol ediliyor" : n === 0 ? "Yakında henüz sürücü yok" : `Yakında ${n} sürücü`),
+    surge: (multiplier) => `Yoğun talep · ×${multiplier} dahil`,
     matchNote: "En yakın sürücü rezervasyondan sonra eşleşir. Sürücü bulunamazsa ücret alınmaz.",
     payment: "Ödeme",
     newCard: "Kartı ödeme adımında ekle",

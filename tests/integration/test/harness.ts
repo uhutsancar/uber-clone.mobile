@@ -43,6 +43,7 @@ export async function createTestDatabase(label: string, services: ServiceName[])
 
   const admin = poolAs(name);
   const pools = {} as Record<ServiceName, pg.Pool>;
+  const urls = {} as Record<ServiceName, string>;
   const client = await admin.connect();
   try {
     await migrate(client, loadMigrations(fileURLToPath(new URL("../../../packages/db/migrations/", import.meta.url))));
@@ -54,14 +55,18 @@ export async function createTestDatabase(label: string, services: ServiceName[])
       url.password = credentials.password;
       await provisionServiceLogin(client, service, url.toString(), 20);
       pools[service] = poolAs(name, credentials, 10);
+      urls[service] = url.toString();
     }
   } finally {
     client.release();
   }
 
   return {
+    name,
     admin,
     pools,
+    /** Login URLs of the service roles (the perf profile hands them to the real service containers). */
+    urls,
     async drop() {
       await Promise.all([...Object.values(pools).map((pool) => pool.end()), admin.end()]);
       const cleanup = poolAs(new URL(testUrl!).pathname.slice(1));

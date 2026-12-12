@@ -28,7 +28,7 @@ const claims = {
 test("a token verifies only for its audience and signing key", async () => {
   const keys = keyPair();
   const sign = await createInternalTokenSigner(keys.privateJwk);
-  const token = await sign(claims);
+  const token = sign(claims);
 
   assert.deepEqual(await (await createInternalTokenVerifier(keys.publicJwk, "driver"))(token), claims);
   assert.equal(await (await createInternalTokenVerifier(keys.publicJwk, "identity"))(token), null);
@@ -84,11 +84,11 @@ test("service identities: each verifier accepts one issuer, and the driver id is
   const rideFromMarketplace = await createInternalTokenVerifier(marketplace.publicJwk, "ride", "marketplace");
   const rideFromGateway = await createInternalTokenVerifier(gateway.publicJwk, "ride");
 
-  const dispatch = await signMarketplace({ audience: "ride", scope: "rides:dispatch", clerkSubject: "service:marketplace", requestId: "req-12345678" });
+  const dispatch = signMarketplace({ audience: "ride", scope: "rides:dispatch", clerkSubject: "service:marketplace", requestId: "req-12345678" });
   assert.equal((await rideFromMarketplace(dispatch))?.scope, "rides:dispatch");
   assert.equal(await rideFromGateway(dispatch), null, "a marketplace token is not a gateway token");
 
-  const user = await signGateway({ audience: "ride", scope: "user", clerkSubject: "user_abc", userId: USER, driverId: DRIVER, requestId: "req-12345678" });
+  const user = signGateway({ audience: "ride", scope: "user", clerkSubject: "user_abc", userId: USER, driverId: DRIVER, requestId: "req-12345678" });
   assert.equal(await rideFromMarketplace(user), null);
   assert.deepEqual(await rideFromGateway(user), {
     audience: "ride",

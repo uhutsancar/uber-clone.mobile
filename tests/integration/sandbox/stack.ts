@@ -84,10 +84,11 @@ import { RideFailure, createRideService } from "../../../services/ride/src/appli
 import { createPricingClient } from "../../../services/ride/src/infrastructure/pricing-client.ts";
 import { buildRideApp } from "../../../services/ride/src/presentation/http.ts";
 import { createQuoteService } from "../../../services/routing-pricing/src/application/quotes.ts";
-import type { LatLon, RouteProvider } from "../../../services/routing-pricing/src/domain/route.ts";
+import { createSurgeReader } from "../../../services/routing-pricing/src/infrastructure/surge-reader.ts";
 import { buildRoutingPricingApp } from "../../../services/routing-pricing/src/presentation/http.ts";
 import { createTestDatabase, listen } from "../test/harness.ts";
 import { kafka } from "../test/kafka-harness.ts";
+import { straightLineRoutes } from "../test/straight-line-route.ts";
 
 /** sim.ts calls this port inside the container; compose does not publish it. */
 const CONTROL_PORT = 8181;
@@ -110,18 +111,6 @@ if (!clerkKey || !clerkIssuer?.startsWith("https://")) {
 }
 const port = intFromEnv(env, "SANDBOX_PORT", 8180, 1, 65535);
 const realtimePort = intFromEnv(env, "SANDBOX_REALTIME_PORT", 8190, 1, 65535);
-
-/** Sandbox test fixture (B-05): great-circle distance with a detour factor, at 30 km/h. The core profile uses Google Routes. */
-const straightLineRoutes: RouteProvider = {
-  source: "google_routes",
-  async computeRoute(from: LatLon, to: LatLon) {
-    const rad = (deg: number) => (deg * Math.PI) / 180;
-    const a =
-      Math.sin(rad(to.lat - from.lat) / 2) ** 2 + Math.cos(rad(from.lat)) * Math.cos(rad(to.lat)) * Math.sin(rad(to.lon - from.lon) / 2) ** 2;
-    const distanceM = Math.round(2 * 6_371_000 * Math.asin(Math.sqrt(a)) * 1.3);
-    return { distanceM, durationSec: Math.max(60, Math.round(distanceM / (30_000 / 3_600))), polyline: null };
-  },
-};
 
 const provider = createStripeProvider({ secretKey: stripe.secretKey, webhookSecret: stripe.webhookSecret, timeoutMs: stripe.timeoutMs });
 const db = await createTestDatabase("sandbox", ["identity", "driver", "ride", "pricing", "payment", "location", "dispatch"]);
@@ -169,7 +158,7 @@ const identityUrl = await listen(
 const driverUrl = await listen(buildDriverApp({ drivers, verifyInternal: await verifier("driver"), logLevel: "warn" }), apps);
 const pricingUrl = await listen(
   buildRoutingPricingApp({
-    createQuotes: () => createQuoteService({ pool: db.pools.pricing, routes: straightLineRoutes, ttlSeconds: 300 }),
+    createQuotes: () => createQuoteService({ pool: db.pools.pricing, routes: straightLineRoutes, surge: createSurgeReader({ redis }), ttlSeconds: 300 }),
     verifyInternal: await verifier("routing-pricing"),
     // No Google key (B-05): the matrix answers 503 and the dispatcher ranks by great-circle distance.
     createMatrix: () => null,

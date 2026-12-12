@@ -73,6 +73,20 @@ export const PaymentEventPayloadSchema = z.object({
   refundedMinor: z.number().int().nonnegative().optional(),
 });
 
+/**
+ * RideRequested: the paid ride starts its driver search. pickupCell is the H3
+ * market cell (resolution 8, about 0.7 km2) of the pickup: coarse enough for
+ * supply/demand analytics, never the exact coordinates. Events written before
+ * Faz 6 have no cell.
+ */
+export const RideRequestedPayloadSchema = RideTransitionPayloadSchema.extend({
+  riderId: z.uuid(),
+  category: z.string().min(1),
+  regionId: z.string().min(1),
+  pickupCell: z.string().regex(/^[0-9a-f]{15}$/).optional(),
+});
+
+export type RideRequestedPayload = z.infer<typeof RideRequestedPayloadSchema>;
 export type RideCreatedPayload = z.infer<typeof RideCreatedPayloadSchema>;
 export type RideTransitionPayload = z.infer<typeof RideTransitionPayloadSchema>;
 export type PaymentEventPayload = z.infer<typeof PaymentEventPayloadSchema>;

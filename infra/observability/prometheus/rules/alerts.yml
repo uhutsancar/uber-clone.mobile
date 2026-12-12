@@ -1,0 +1,77 @@
+# Faz 6B alert rules (docs/spec/06 §15). Thresholds are the spec's starting values; the
+# load-test results in docs/PROGRESS.md say which held. Each alert names a runbook section.
+groups:
+  - name: money-and-events
+    rules:
+      - alert: PaymentUnknownTooOld
+        expr: max(payment_operations_unknown_oldest_seconds) > 300
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "A payment operation is UNKNOWN for {{ $value | humanizeDuration }}"
+          runbook: "docs/spec/04-payment.md (reconcile UNKNOWN operations; never create a new intent blindly)"
+      - alert: OutboxBacklogOld
+        expr: max by (job, schema) (outbox_oldest_unpublished_seconds) > 60
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.schema }} outbox: oldest unpublished event {{ $value | humanizeDuration }} old"
+          runbook: "Kafka reachable? relay logs (outbox publish failed / quarantined FAILED rows)"
+      - alert: OutboxEventQuarantined
+        expr: max by (job, schema) (outbox_failed) > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.schema }} outbox has FAILED (poison) rows blocking their aggregates"
+          runbook: "Inspect <schema>.outbox_events WHERE status = 'FAILED'"
+      - alert: GpsConsumerLagHigh
+        # Lag age ~ unprocessed messages / consume rate, per GPS consumer group.
+        expr: |
+          sum by (group) (kafka_consumer_group_lag_ratio{topic="location.gps.v1"})
+            / clamp_min(sum by (group) (rate(kafka_consumer_group_offset_ratio{topic="location.gps.v1"}[2m])), 1) > 30
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "GPS consumer group {{ $labels.group }} is about {{ $value | humanize }} s behind"
+          runbook: "Scale the consumer (partitions allow 12 replicas) or check Redis latency"
+      - alert: AnalyticsStale
+        # Also when no worker reports at all (stopped or crashed).
+        expr: max(analytics_healthy) < 1 or max(analytics_window_delay_seconds) > 75 or absent(analytics_healthy)
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "Surge aggregates are stale: quotes use the base policy (x1.0)"
+          runbook: "Analytics worker running? consumer lag (analytics_consumer_lag), Redis reachable"
+  - name: capacity
+    rules:
+      - alert: DbPoolWaiting
+        expr: max by (job, db_client_connection_pool_name) (db_client_connection_pending_requests) > 5
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.db_client_connection_pool_name }}: {{ $value }} queries wait for a connection"
+          runbook: "Slow queries (pg_stat_statements) or pool too small for the replica count"
+      - alert: RedisEvictions
+        expr: increase(redis_keys_evicted_total[5m]) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "Redis evicted keys: live location/ticket state may be lost"
+          runbook: "Live state must never be evicted (noeviction policy, memory headroom)"
+      - alert: NearbySearchSlow
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{job="marketplace", http_route="/v1/nearby-drivers"}[5m]))) > 0.15
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Nearby candidate search p95 {{ $value | humanizeDuration }} (SLO 150 ms)"
+          runbook: "Redis latency, shard size, live index rebuilds"
+      - alert: HttpErrorBudgetBurn
+        # 99.95% availability: 14.4x burn over 5m and 1h (fast-burn page).
+        expr: |
+          (sum(rate(http_server_request_duration_seconds_count{http_response_status_code=~"5.."}[5m])) / sum(rate(http_server_request_duration_seconds_count[5m]))) > 0.0072
+          and
+          (sum(rate(http_server_request_duration_seconds_count{http_response_status_code=~"5.."}[1h])) / sum(rate(http_server_request_duration_seconds_count[1h]))) > 0.0072
+        labels: { severity: critical }
+        annotations:
+          summary: "5xx error budget burning at 14x+"
+          runbook: "Which job? sum by (job) of the 5xx rate; dependency readiness"

@@ -15,6 +15,9 @@
 #   npm run test:stripe-sandbox  payment adapter against the real Stripe test-mode API
 #   npm run sandbox:up      Faz 4C Sandbox smoke: full stack on disposable data
 #                           (127.0.0.1:8180) + Stripe CLI webhook forwarding
+#   npm run ops:up          Faz 6B observability: OTel collector, Prometheus (127.0.0.1:9090),
+#                           Tempo, Loki, Grafana (127.0.0.1:${GRAFANA_PORT:-3030}) with provisioned dashboards/alerts
+#   npm run perf:*          Faz 6C isolated load/stress tests (k6) on disposable data
 #
 # Never run `docker compose down -v`: it deletes the Kafka/Redis volumes.
 
@@ -25,6 +28,48 @@ x-logging: &logging
   options:
     max-size: "10m"
     max-file: "3"
+
+x-perf-env: &perf-env
+  DB_SSL_MODE: disable
+  DB_PLAINTEXT_HOSTS: test-postgres
+  KAFKA_BROKERS: test-kafka:29092
+  REDIS_HOST: test-redis
+  REDIS_USERNAME: default
+  # The test Redis' throwaway password (test-redis), not a real secret.
+  REDIS_PASSWORD: test
+  INTERNAL_TOKEN_PUBLIC_JWK_FILE: /perf/secrets/internal_token_public_jwk
+  LOG_LEVEL: warn
+  # Exported to the ops collector while `npm run ops:up` runs (dropped otherwise).
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+  OTEL_TRACES_SAMPLER_ARG: ${PERF_TRACE_RATIO:-0.05}
+  OTEL_SEMCONV_STABILITY_OPT_IN: http
+  DEPLOYMENT_ENVIRONMENT: perf
+
+x-perf-service: &perf-service
+  volumes: [perf-state:/perf:ro]
+  networks: [test, telemetry]
+  depends_on:
+    perf-seed: { condition: service_completed_successfully }
+    test-redis: { condition: service_healthy }
+  healthcheck:
+    test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+process.env.PORT+'/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+    interval: 5s
+    timeout: 5s
+    retries: 24
+  restart: "no"
+  deploy:
+    resources:
+      limits: { cpus: "1", memory: 256m }
+  logging: *logging
+
+# OpenTelemetry (Faz 6B): every service exports traces, metrics and JSON logs over OTLP to the
+# collector of the ops profile. Without the collector the exporters drop data; requests are
+# never affected. Root traces are sampled by OTEL_TRACES_SAMPLER_ARG (upstream decisions win).
+x-otel: &otel
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4318}
+  OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-1}
+  OTEL_SEMCONV_STABILITY_OPT_IN: http
+  DEPLOYMENT_ENVIRONMENT: ${DEPLOYMENT_ENVIRONMENT:-local}
 
 services:
   kafka:
@@ -223,6 +268,8 @@ services:
     init: true
     secrets: [identity_database_url, internal_token_public_jwk, clerk_webhook_signing_secret]
     environment:
+      <<: *otel
+      OTEL_SERVICE_NAME: identity
       PORT: "8081"
       DATABASE_URL_FILE: /run/secrets/identity_database_url
       DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
@@ -233,7 +280,7 @@ services:
       KAFKA_BROKERS: kafka:29092
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    networks: [services, data, egress]
+    networks: [services, data, egress, telemetry]
     healthcheck: &service-health
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+process.env.PORT+'/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
       interval: 10s
@@ -258,6 +305,8 @@ services:
     init: true
     secrets: [driver_database_url, internal_token_public_jwk]
     environment:
+      <<: *otel
+      OTEL_SERVICE_NAME: driver
       PORT: "8082"
       DATABASE_URL_FILE: /run/secrets/driver_database_url
       DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
@@ -267,7 +316,7 @@ services:
       KAFKA_BROKERS: kafka:29092
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    networks: [services, data, egress]
+    networks: [services, data, egress, telemetry]
     healthcheck: *service-health
     restart: unless-stopped
     stop_grace_period: 20s
@@ -285,8 +334,10 @@ services:
       args: { WORKSPACE: "@uber-clone/routing-pricing", SERVICE_DIR: services/routing-pricing }
     image: uber-clone/routing-pricing:local
     init: true
-    secrets: [pricing_database_url, internal_token_public_jwk, google_routes_api_key, marketplace_service_public_jwk]
+    secrets: [pricing_database_url, internal_token_public_jwk, google_routes_api_key, marketplace_service_public_jwk, redis_app_password]
     environment:
+      <<: *otel
+      OTEL_SERVICE_NAME: routing-pricing
       PORT: "8083"
       DATABASE_URL_FILE: /run/secrets/pricing_database_url
       DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
@@ -298,10 +349,14 @@ services:
       # Dispatch ETA matrix: only marketplace-signed calls; elements per minute per replica.
       MARKETPLACE_SERVICE_PUBLIC_JWK_FILE: /run/secrets/marketplace_service_public_jwk
       ROUTE_MATRIX_ELEMENTS_PER_MINUTE: ${ROUTE_MATRIX_ELEMENTS_PER_MINUTE:-300}
+      # Faz 6A surge multipliers (analytics -> Redis). Stale, missing or slow -> base policy x1.0.
+      REDIS_HOST: redis
+      REDIS_USERNAME: app
+      REDIS_PASSWORD_FILE: /run/secrets/redis_app_password
       KAFKA_BROKERS: kafka:29092
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    networks: [services, data, egress]
+    networks: [services, data, egress, telemetry]
     healthcheck: *service-health
     restart: unless-stopped
     stop_grace_period: 20s
@@ -321,6 +376,8 @@ services:
     init: true
     secrets: [ride_database_url, internal_token_public_jwk, marketplace_service_public_jwk, realtime_service_public_jwk]
     environment:
+      <<: *otel
+      OTEL_SERVICE_NAME: ride
       PORT: "8084"
       DATABASE_URL_FILE: /run/secrets/ride_database_url
       DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
@@ -338,7 +395,7 @@ services:
       PAYMENT_WINDOW_SECONDS: ${PAYMENT_WINDOW_SECONDS:-900}
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    networks: [services, data, egress]
+    networks: [services, data, egress, telemetry]
     # Not ready (503) until the rides schema exists (migration 0011 needs PostGIS).
     healthcheck: *service-health
     restart: unless-stopped
@@ -360,6 +417,8 @@ services:
     init: true
     secrets: [payment_database_url, internal_token_public_jwk, stripe_secret_key, stripe_webhook_secret]
     environment:
+      <<: *otel
+      OTEL_SERVICE_NAME: payment
       PORT: "8086"
       DATABASE_URL_FILE: /run/secrets/payment_database_url
       DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
@@ -371,7 +430,7 @@ services:
       KAFKA_BROKERS: kafka:29092
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    networks: [services, data, egress]
+    networks: [services, data, egress, telemetry]
     # Not ready (503) until the payments saga schema exists (migration 0013).
     healthcheck: *service-health
     restart: unless-stopped
@@ -392,6 +451,8 @@ services:
     init: true
     secrets: [internal_token_private_jwk, redis_app_password, clerk_jwt_key, clerk_secret_key]
     environment:
+      <<: *otel
+      OTEL_SERVICE_NAME: api-gateway
       PORT: "8080"
       IDENTITY_URL: http://identity:8081
       DRIVER_URL: http://driver:8082
@@ -409,7 +470,7 @@ services:
       CLERK_AUTHORIZED_PARTIES: ${CLERK_AUTHORIZED_PARTIES:-}
     ports:
       - "127.0.0.1:8080:8080"
-    networks: [services, data, egress]
+    networks: [services, data, egress, telemetry]
     depends_on:
       identity: { condition: service_healthy }
       driver: { condition: service_healthy }
@@ -437,6 +498,8 @@ services:
     secrets:
       [location_database_url, dispatch_database_url, internal_token_public_jwk, marketplace_service_private_jwk, realtime_service_public_jwk, redis_app_password]
     environment:
+      <<: *otel
+      OTEL_SERVICE_NAME: marketplace
       PORT: "8085"
       LOCATION_DATABASE_URL_FILE: /run/secrets/location_database_url
       DISPATCH_DATABASE_URL_FILE: /run/secrets/dispatch_database_url
@@ -454,7 +517,7 @@ services:
       KAFKA_BROKERS: kafka:29092
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    networks: [services, data, egress]
+    networks: [services, data, egress, telemetry]
     # Not ready (503) until migrations 0016-0017 exist (PostGIS) and a service zone is loaded.
     healthcheck: *service-health
     restart: unless-stopped
@@ -477,6 +540,8 @@ services:
     init: true
     secrets: [internal_token_public_jwk, realtime_service_private_jwk, redis_app_password]
     environment:
+      <<: *otel
+      OTEL_SERVICE_NAME: realtime
       PORT: "8090"
       INTERNAL_TOKEN_PUBLIC_JWK_FILE: /run/secrets/internal_token_public_jwk
       REALTIME_SERVICE_PRIVATE_JWK_FILE: /run/secrets/realtime_service_private_jwk
@@ -488,7 +553,7 @@ services:
       KAFKA_BROKERS: kafka:29092
     ports:
       - "127.0.0.1:8090:8090"
-    networks: [services, data]
+    networks: [services, data, telemetry]
     healthcheck: *service-health
     restart: unless-stopped
     stop_grace_period: 20s
@@ -499,6 +564,40 @@ services:
 
   # One-shot: `npm run db:logins`. Creates/updates uber_<service>_svc logins
   # (SCRAM verifier computed locally) as members of their domain role only.
+  # Faz 6A analytics worker: Kafka GPS/ride/fleet events -> event-time H3 supply/demand windows
+  # and bounded surge multipliers in Redis (read by routing-pricing). No DB, no public port;
+  # any number of replicas share the partitions and one closes each window.
+  analytics:
+    profiles: ["core"]
+    build:
+      context: .
+      dockerfile: infra/docker/service.Dockerfile
+      target: runtime
+      args: { WORKSPACE: "@uber-clone/analytics", SERVICE_DIR: services/analytics }
+    image: uber-clone/analytics:local
+    init: true
+    secrets: [redis_app_password]
+    environment:
+      <<: *otel
+      OTEL_SERVICE_NAME: analytics
+      PORT: "8087"
+      REDIS_HOST: redis
+      REDIS_USERNAME: app
+      REDIS_PASSWORD_FILE: /run/secrets/redis_app_password
+      KAFKA_BROKERS: kafka:29092
+      ANALYTICS_WINDOW_SECONDS: ${ANALYTICS_WINDOW_SECONDS:-30}
+    networks: [data, telemetry]
+    depends_on:
+      redis: { condition: service_healthy }
+      kafka-init: { condition: service_completed_successfully }
+    healthcheck: *service-health
+    restart: unless-stopped
+    stop_grace_period: 20s
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 256m }
+    logging: *logging
+
   db-logins:
     profiles: ["tools"]
     build:
@@ -561,7 +660,7 @@ services:
 
   # Disposable PostGIS for tests only (tmpfs, internal network, no host port).
   test-postgres:
-    profiles: ["test", "sandbox"]
+    profiles: ["test", "sandbox", "perf"]
     image: postgis/postgis:18-3.7@sha256:d15ce49573815bae77db4299ef43571efe5cb334eb9002a761492b6ce3f21269
     environment:
       POSTGRES_DB: uber_clone_test
@@ -601,7 +700,7 @@ services:
     logging: *logging
 
   test-redis:
-    profiles: ["test", "sandbox"]
+    profiles: ["test", "sandbox", "perf"]
     image: redis:8.12.2-alpine@sha256:1393c3a0ca1888254b6129002eec13320610ba7ca96932c8681d2ecf0cfd4740
     # Throwaway password for an isolated, non-persistent test Redis.
     command: ["redis-server", "--save", "", "--appendonly", "no", "--requirepass", "test"]
@@ -616,7 +715,7 @@ services:
     logging: *logging
 
   test-kafka:
-    profiles: ["test", "sandbox"]
+    profiles: ["test", "sandbox", "perf"]
     image: apache/kafka:4.3.2@sha256:852a0d49fc4e656b022e7f23785411802c9a088c78a7c5e39f33969de9c227a7
     hostname: test-kafka
     environment:
@@ -758,8 +857,261 @@ services:
     restart: "no"
     logging: *logging
 
+  # ---- Faz 6B observability (profile ops): `npm run ops:up` ----------------------------------
+  # Services -> OTLP -> collector -> Prometheus (metrics, 127.0.0.1:9090), Tempo (traces),
+  # Loki (logs) -> Grafana (127.0.0.1:GRAFANA_PORT, default 3030; admin password GRAFANA_ADMIN_PASSWORD in .env).
+  # The collector also scrapes Kafka (consumer lag, partitions) and Redis (memory, evictions).
+  # /metrics endpoints stay on the internal telemetry network; nothing here is public.
+  otel-collector:
+    profiles: ["ops"]
+    image: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./infra/observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    secrets: [redis_admin_password]
+    networks: [telemetry, data]
+    healthcheck:
+      test: ["CMD", "/otelcol-contrib", "validate", "--config=/etc/otelcol/config.yaml"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 320m }
+    logging: *logging
+
+  prometheus:
+    profiles: ["ops"]
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --web.listen-address=0.0.0.0:9090
+    volumes:
+      - ./infra/observability/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    networks: [telemetry, ops]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 512m }
+    logging: *logging
+
+  tempo:
+    profiles: ["ops"]
+    image: grafana/tempo:2.10.11@sha256:e9b87299373f864bcab2ec24e7c65a02569128587f7db375fd2f6d7a0cd2a745
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    volumes:
+      - ./infra/observability/tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - tempo-data:/var/tempo
+    networks: [telemetry]
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 512m }
+    logging: *logging
+
+  loki:
+    profiles: ["ops"]
+    image: grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ./infra/observability/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki-data:/loki
+    networks: [telemetry]
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 384m }
+    logging: *logging
+
+  grafana:
+    profiles: ["ops"]
+    image: grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64
+    secrets: [grafana_admin_password]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - ./infra/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      # Host port configurable (3000 is often taken by a local dev server).
+      - "127.0.0.1:${GRAFANA_PORT:-3030}:3000"
+    networks: [telemetry, ops]
+    depends_on:
+      prometheus: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 256m }
+    logging: *logging
+
+  # --- Faz 6C perf profile: isolated load tests (docs/spec/06 §16.3, §18.2) ---
+  # The real gateway, identity, driver, marketplace and analytics images on the disposable
+  # test PostGIS/Redis/Kafka, with labelled synthetic accounts (perf-seed) and a throwaway
+  # Clerk test issuer. Only the route provider is a fixture (perf-pricing): Google, Stripe
+  # and Clerk are never load tested. Same service names as core, deployment.environment
+  # "perf", traces sampled (PERF_TRACE_RATIO). `npm run perf:up`, `npm run perf:k6 -- <profile>`,
+  # `npm run perf:down`.
+  perf-seed:
+    profiles: ["perf"]
+    build:
+      context: .
+      dockerfile: infra/docker/service.Dockerfile
+      target: test
+    image: uber-clone/services-test:local
+    init: true
+    command: ["node", "tests/integration/perf/seed.ts"]
+    environment:
+      TEST_DATABASE_URL: postgresql://test:test@test-postgres:5432/uber_clone_test
+      DB_SSL_MODE: disable
+      DB_PLAINTEXT_HOSTS: test-postgres
+      TEST_KAFKA_BROKERS: test-kafka:29092
+      PERF_DRIVERS: ${PERF_DRIVERS:-4000}
+      PERF_RIDERS: ${PERF_RIDERS:-1000}
+    # The perf scripts are mounted, so a change to them needs no image rebuild.
+    volumes: [perf-state:/perf, ./tests/integration/perf:/app/tests/integration/perf:ro]
+    networks: [test]
+    depends_on:
+      test-postgres: { condition: service_healthy }
+      test-kafka: { condition: service_healthy }
+    restart: "no"
+    logging: *logging
+
+  perf-identity:
+    profiles: ["perf"]
+    image: uber-clone/identity:local
+    init: true
+    environment:
+      <<: *perf-env
+      OTEL_SERVICE_NAME: identity
+      PORT: "8081"
+      DATABASE_URL_FILE: /perf/secrets/identity_database_url
+    <<: *perf-service
+
+  perf-driver:
+    profiles: ["perf"]
+    image: uber-clone/driver:local
+    init: true
+    environment:
+      <<: *perf-env
+      OTEL_SERVICE_NAME: driver
+      PORT: "8082"
+      DATABASE_URL_FILE: /perf/secrets/driver_database_url
+    <<: *perf-service
+
+  perf-pricing:
+    profiles: ["perf"]
+    image: uber-clone/services-test:local
+    init: true
+    command: ["node", "--import", "@uber-clone/telemetry/register", "tests/integration/perf/pricing.ts"]
+    environment:
+      <<: *perf-env
+      OTEL_SERVICE_NAME: routing-pricing
+      PORT: "8083"
+      DATABASE_URL_FILE: /perf/secrets/pricing_database_url
+    <<: *perf-service
+    volumes: [perf-state:/perf:ro, ./tests/integration/perf:/app/tests/integration/perf:ro]
+
+  perf-marketplace:
+    profiles: ["perf"]
+    image: uber-clone/marketplace:local
+    init: true
+    environment:
+      <<: *perf-env
+      OTEL_SERVICE_NAME: marketplace
+      PORT: "8085"
+      LOCATION_DATABASE_URL_FILE: /perf/secrets/location_database_url
+      DISPATCH_DATABASE_URL_FILE: /perf/secrets/dispatch_database_url
+      ROUTING_PRICING_URL: http://perf-pricing:8083
+    <<: *perf-service
+    deploy:
+      resources:
+        limits: { cpus: "1", memory: 384m }
+
+  perf-analytics:
+    profiles: ["perf"]
+    image: uber-clone/analytics:local
+    init: true
+    environment:
+      <<: *perf-env
+      OTEL_SERVICE_NAME: analytics
+      PORT: "8087"
+    <<: *perf-service
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 256m }
+
+  perf-gateway:
+    profiles: ["perf"]
+    image: uber-clone/api-gateway:local
+    init: true
+    environment:
+      <<: *perf-env
+      OTEL_SERVICE_NAME: api-gateway
+      PORT: "8080"
+      INTERNAL_TOKEN_PRIVATE_JWK_FILE: /perf/secrets/internal_token_private_jwk
+      CLERK_JWT_KEY_FILE: /perf/secrets/clerk_jwt_key
+      CLERK_ISSUER: https://clerk.perf.test
+      IDENTITY_URL: http://perf-identity:8081
+      DRIVER_URL: http://perf-driver:8082
+      ROUTING_PRICING_URL: http://perf-pricing:8083
+      MARKETPLACE_URL: http://perf-marketplace:8085
+      # Not part of the load paths: no ride/payment service runs in this profile.
+      RIDE_URL: http://perf-ride.invalid:8084
+      PAYMENT_URL: http://perf-payment.invalid:8086
+      # One load generator = one client IP; the per-user limit stays at its default.
+      RATE_LIMIT_IP_PER_MINUTE: "100000"
+    <<: *perf-service
+
+  # k6 in the test network (no host port). PERF_PROFILE: smoke | ramp | spike | soak | chaos.
+  perf-k6:
+    profiles: ["perf"]
+    image: grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276
+    user: "1000:1000"
+    command: ["run", "--quiet", "/scripts/load.k6.js"]
+    environment:
+      PROFILE: ${PERF_PROFILE:-smoke}
+      BASE_URL: http://perf-gateway:8080
+      SOAK_MINUTES: ${PERF_SOAK_MINUTES:-15}
+      CHAOS_MINUTES: ${PERF_CHAOS_MINUTES:-12}
+    volumes:
+      - ./tests/integration/perf:/scripts:ro
+      - perf-state:/perf:ro
+    networks: [test]
+    restart: "no"
+    deploy:
+      resources:
+        limits: { cpus: "2", memory: 1g }
+    logging: *logging
+
 networks:
   data: {}
+  # Services, collector and backends only (no internet, no host ports).
+  telemetry:
+    internal: true
+  # Host access for the Grafana and Prometheus UIs (127.0.0.1 only).
+  ops: {}
   egress: {}
   services:
     internal: true
@@ -770,6 +1122,11 @@ volumes:
   kafka-data: {}
   redis-data: {}
   redisinsight-data: {}
+  prometheus-data: {}
+  tempo-data: {}
+  loki-data: {}
+  grafana-data: {}
+  perf-state: {}
 
 secrets:
   database_url:
@@ -816,3 +1173,5 @@ secrets:
     environment: CLERK_SECRET_KEY
   clerk_webhook_signing_secret:
     environment: CLERK_WEBHOOK_SIGNING_SECRET
+  grafana_admin_password:
+    environment: GRAFANA_ADMIN_PASSWORD

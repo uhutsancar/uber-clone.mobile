@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 
+import { context } from "@opentelemetry/api";
+import { RPCType, getRPCMetadata } from "@opentelemetry/core";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { z } from "zod";
 
@@ -68,6 +70,12 @@ export function createServiceApp(options: ServiceAppOptions): FastifyInstance {
       const header = req.headers["x-request-id"];
       return typeof header === "string" && REQUEST_ID.test(header) ? header : randomUUID();
     },
+  });
+
+  // The route template (never the raw path) labels the HTTP span and latency histogram.
+  app.addHook("onRequest", async (request) => {
+    const rpc = getRPCMetadata(context.active());
+    if (rpc?.type === RPCType.HTTP && request.routeOptions.url) rpc.route = request.routeOptions.url;
   });
 
   app.addHook("onSend", async (request, reply) => {
@@ -164,9 +172,14 @@ export async function startService(app: FastifyInstance, port: number, cleanup: 
   for (const signal of ["SIGTERM", "SIGINT"] as const) {
     process.once(signal, () => {
       app.log.info({ signal }, "shutting down");
+      // Then flush buffered telemetry (bounded: never blocks the shutdown for long).
+      const flush = () => {
+        const shutdown = (globalThis as Record<symbol, (() => Promise<void>) | undefined>)[Symbol.for("uber-clone.telemetry.shutdown")];
+        return shutdown ? Promise.race([shutdown(), new Promise((resolve) => setTimeout(resolve, 3_000))]) : Promise.resolve();
+      };
       app.close().then(
-        () => process.exit(0),
-        () => process.exit(1),
+        () => flush().finally(() => process.exit(0)),
+        () => flush().finally(() => process.exit(1)),
       );
     });
   }

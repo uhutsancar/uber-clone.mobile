@@ -29,6 +29,7 @@ import { RideFailure, createRideService, type RideService } from "../../../servi
 import { createPricingClient } from "../../../services/ride/src/infrastructure/pricing-client.ts";
 import { buildRideApp } from "../../../services/ride/src/presentation/http.ts";
 import { createQuoteService } from "../../../services/routing-pricing/src/application/quotes.ts";
+import { createSurgeReader } from "../../../services/routing-pricing/src/infrastructure/surge-reader.ts";
 import { RouteUnavailableError, type LatLon, type MatrixElement, type RouteMatrixProvider } from "../../../services/routing-pricing/src/domain/route.ts";
 import { buildRoutingPricingApp } from "../../../services/routing-pricing/src/presentation/http.ts";
 import { createTestDatabase, listen } from "./harness.ts";
@@ -110,6 +111,7 @@ before(async () => {
         createQuoteService({
           pool: db.pools.pricing,
           routes: { source: "google_routes", computeRoute: async () => Promise.reject(new RouteUnavailableError("not used in dispatch tests")) },
+          surge: createSurgeReader({ redis: null }),
           ttlSeconds: 300,
         }),
       verifyInternal: await createInternalTokenVerifier(gatewayPublic, "routing-pricing"),

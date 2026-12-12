@@ -395,6 +395,11 @@ test("nearby search equals a brute-force oracle and PostGIS; unavailable drivers
   assert.deepEqual(rest.candidates.map((c) => c.driverId), eligibleIds.slice(3, 8), "tried drivers are skipped");
   const comfortOnly = await search({ ...CENTER, category: "COMFORT", limit: 10, freshSec: config.live.matchFreshSec });
   assert.deepEqual(comfortOnly.candidates.map((c) => c.driverId), [comfort!.driverId], "category filter");
+  // A full raw window reads deeper at the same radius: with a window of one, the nearest STANDARD
+  // driver (150 m) fills it every round, and the COMFORT driver (300 m) must still be found.
+  const narrow = createNearbySearch({ redis, index, zones: () => zones, config: { ...config, nearby: { ...config.nearby, rawCount: 1 } } });
+  const deeper = await narrow({ ...CENTER, category: "COMFORT", limit: 10, freshSec: config.live.matchFreshSec });
+  assert.deepEqual(deeper.candidates.map((c) => c.driverId), [comfort!.driverId], "a full raw window does not hide a minority category");
   const outside = await search({ lat: 41.01, lon: 28.97, category: "STANDARD", limit: 10, freshSec: config.live.matchFreshSec });
   assert.equal(outside.status, "outside_service_area");
 
@@ -424,7 +429,7 @@ test("a Redis loss fails closed (503) until the shard is rebuilt from PostgreSQL
 
   await redis.flushdb();
   await assert.rejects(search({ ...CENTER, category: "STANDARD", limit: 10, freshSec: 30 }), LocationIndexNotReadyError);
-  const token = await signGateway({ audience: "marketplace", scope: "user", clerkSubject: "user_it", userId: randomUUID(), requestId: "it-5a" });
+  const token = signGateway({ audience: "marketplace", scope: "user", clerkSubject: "user_it", userId: randomUUID(), requestId: "it-5a" });
   const closed = await call(marketplaceUrl, `/v1/nearby-drivers?lat=${CENTER.lat}&lon=${CENTER.lon}`, { headers: { [INTERNAL_TOKEN_HEADER]: token } });
   assert.equal(closed.status, 503);
   assert.equal(closed.body.code, "location_index_rebuilding");

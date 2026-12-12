@@ -25,11 +25,12 @@ export function createKafka(brokers: string[], clientId: string): KafkaClient {
 
 /**
  * acks=all with idempotence: the broker drops producer retries and keeps the
- * per-partition order (docs/spec/03 §9.1). A send gives up after 15 s, well
- * inside the outbox lease, so a relay never waits on a dead broker for minutes.
+ * per-partition order (docs/spec/03 §9.1). A send gives up after 15 s by default,
+ * well inside the outbox lease, so a relay never waits on a dead broker for
+ * minutes; a request path that answers its caller passes a shorter budget.
  */
-export function createProducer(kafka: KafkaClient): Producer {
-  return kafka.producer({ kafkaJS: { idempotent: true, acks: -1 }, "message.timeout.ms": 15_000 });
+export function createProducer(kafka: KafkaClient, options: { messageTimeoutMs?: number } = {}): Producer {
+  return kafka.producer({ kafkaJS: { idempotent: true, acks: -1 }, "message.timeout.ms": options.messageTimeoutMs ?? 15_000 });
 }
 
 /** Retry delay with exponential growth, a cap and +-20% jitter. */

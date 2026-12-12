@@ -1,3 +1,4 @@
+import { metrics } from "@opentelemetry/api";
 import { PAYMENTS_TOPIC, RIDES_TOPIC } from "@uber-clone/contracts";
 import { createPool, loadDbConfig } from "@uber-clone/db";
 import { createInboxConsumer, createKafka, createOutboxRelay, kafkaBrokersFromEnv, type Logger } from "@uber-clone/kafka";
@@ -69,6 +70,34 @@ const consumer = createInboxConsumer({
 });
 
 let stopped = false;
+
+/**
+ * Money operations nobody has settled (docs/spec/06 §15): UNKNOWN (the provider
+ * result is uncertain) and REQUIRES_REVIEW counts and the oldest UNKNOWN age,
+ * one query per 30 s. Alert: an UNKNOWN older than 5 minutes.
+ */
+let operationState = { unknown: 0, review: 0, oldestUnknownSec: 0 };
+function watchOperations() {
+  const meter = metrics.getMeter("payment");
+  meter.createObservableGauge("payment.operations.unknown", { description: "Operations with an uncertain provider result" }).addCallback((r) => r.observe(operationState.unknown));
+  meter.createObservableGauge("payment.operations.review", { description: "Operations waiting for an operator" }).addCallback((r) => r.observe(operationState.review));
+  meter
+    .createObservableGauge("payment.operations.unknown_oldest", { unit: "s", description: "Age of the oldest UNKNOWN operation" })
+    .addCallback((r) => r.observe(operationState.oldestUnknownSec));
+  const refresh = () =>
+    pool
+      .query(
+        `SELECT count(*) FILTER (WHERE state = 'UNKNOWN')::int AS unknown,
+                count(*) FILTER (WHERE state = 'REQUIRES_REVIEW')::int AS review,
+                COALESCE(EXTRACT(EPOCH FROM now() - min(created_at) FILTER (WHERE state = 'UNKNOWN')), 0)::float8 AS oldest
+         FROM payments.payment_operations WHERE state IN ('UNKNOWN', 'REQUIRES_REVIEW')`,
+      )
+      .then(({ rows }) => (operationState = { unknown: rows[0].unknown, review: rows[0].review, oldestUnknownSec: rows[0].oldest }))
+      .catch(() => undefined);
+  void refresh();
+  setInterval(refresh, 30_000).unref();
+}
+
 async function startWhenMigrated() {
   while (!stopped && !(await storeReady().catch(() => false))) {
     app.log.warn("payments schema is not migrated (0013); workers wait");
@@ -76,6 +105,7 @@ async function startWhenMigrated() {
   }
   if (stopped) return;
   relay.start();
+  watchOperations();
   void consumer.start().catch((error: unknown) => app.log.error({ err: String(error) }, "ride saga consumer stopped"));
   if (provider) {
     const operations = createOperationWorker({ pool, provider, log: app.log });

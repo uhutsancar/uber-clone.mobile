@@ -1,0 +1,93 @@
+# `npm run ops:test-rules` (promtool): every alert fires on its condition and not before.
+rule_files:
+  - alerts.yml
+evaluation_interval: 15s
+tests:
+  - interval: 15s
+    input_series:
+      - series: 'payment_operations_unknown_oldest_seconds{job="payment"}'
+        values: "100+15x8 400+15x20"
+      - series: 'outbox_oldest_unpublished_seconds{job="ride",schema="rides"}'
+        values: "0x4 90x10"
+      - series: 'analytics_healthy{job="analytics"}'
+        values: "1x4 0x10"
+      - series: 'analytics_window_delay_seconds{job="analytics"}'
+        values: "20x14"
+      - series: 'redis_keys_evicted_total{job="otel-collector"}'
+        values: "0x4 3x10"
+      - series: 'db_client_connection_pending_requests{job="ride",db_client_connection_pool_name="ride"}'
+        values: "0x4 9x12"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: PaymentUnknownTooOld
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: PaymentUnknownTooOld
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: "A payment operation is UNKNOWN for 8m 25s"
+              runbook: "docs/spec/04-payment.md (reconcile UNKNOWN operations; never create a new intent blindly)"
+      - eval_time: 30s
+        alertname: OutboxBacklogOld
+        exp_alerts: []
+      - eval_time: 2m30s
+        alertname: OutboxBacklogOld
+        exp_alerts:
+          - exp_labels: { severity: warning, job: ride, schema: rides }
+            exp_annotations:
+              summary: "rides outbox: oldest unpublished event 1m 30s old"
+              runbook: "Kafka reachable? relay logs (outbox publish failed / quarantined FAILED rows)"
+      - eval_time: 2m30s
+        alertname: AnalyticsStale
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "Surge aggregates are stale: quotes use the base policy (x1.0)"
+              runbook: "Analytics worker running? consumer lag (analytics_consumer_lag), Redis reachable"
+      - eval_time: 2m
+        alertname: RedisEvictions
+        exp_alerts:
+          - exp_labels: { severity: critical, job: otel-collector }
+            exp_annotations:
+              summary: "Redis evicted keys: live location/ticket state may be lost"
+              runbook: "Live state must never be evicted (noeviction policy, memory headroom)"
+      - eval_time: 1m30s
+        alertname: DbPoolWaiting
+        exp_alerts: []
+      - eval_time: 3m30s
+        alertname: DbPoolWaiting
+        exp_alerts:
+          - exp_labels: { severity: warning, job: ride, db_client_connection_pool_name: ride }
+            exp_annotations:
+              summary: "ride: 9 queries wait for a connection"
+              runbook: "Slow queries (pg_stat_statements) or pool too small for the replica count"
+  - interval: 15s
+    input_series:
+      - series: 'kafka_consumer_group_lag_ratio{group="analytics.gps",topic="location.gps.v1",partition="0"}'
+        values: "100x4 5000x20"
+      - series: 'kafka_consumer_group_offset_ratio{group="analytics.gps",topic="location.gps.v1",partition="0"}'
+        values: "0+1500x4 6000+15x20"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: GpsConsumerLagHigh
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: GpsConsumerLagHigh
+        exp_alerts:
+          - exp_labels: { severity: warning, group: analytics.gps }
+            exp_annotations:
+              summary: "GPS consumer group analytics.gps is about 5k s behind"
+              runbook: "Scale the consumer (partitions allow 12 replicas) or check Redis latency"
+  - interval: 15s
+    input_series:
+      - series: 'up{job="otel-collector"}'
+        values: "1x10"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: AnalyticsStale
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "Surge aggregates are stale: quotes use the base policy (x1.0)"
+              runbook: "Analytics worker running? consumer lag (analytics_consumer_lag), Redis reachable"

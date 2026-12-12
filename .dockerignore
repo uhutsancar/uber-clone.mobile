@@ -24,6 +24,9 @@
 !packages/geo/tsconfig.json
 !packages/geo/src/
 !packages/geo/test/
+!packages/telemetry/package.json
+!packages/telemetry/tsconfig.json
+!packages/telemetry/src/
 !packages/contracts/src/
 !services/*/package.json
 !services/*/tsconfig.json
@@ -35,6 +38,7 @@
 !tests/integration/restart/
 !tests/integration/sandbox/
 !tests/integration/stripe/
+!tests/integration/perf/
 !tools/infra-smoke/package.json
 !tools/infra-smoke/src/
 !infra/kafka/topics.txt

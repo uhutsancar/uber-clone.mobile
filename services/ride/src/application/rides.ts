@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import { DriverPresencePayloadSchema, PaymentEventPayloadSchema, RIDES_TOPIC, type EventEnvelope } from "@uber-clone/contracts";
 import { appendOutboxEvent, withTransaction } from "@uber-clone/db";
+import { marketCell } from "@uber-clone/geo";
 import { PermanentEventError } from "@uber-clone/kafka";
 import type pg from "pg";
 
@@ -549,7 +550,8 @@ export function createRideService(deps: RideServiceDeps) {
         const decision = decideTransition(ride, "PAYMENT_AUTHORIZED", "SYSTEM");
         if (decision.kind === "apply") {
           await record(client, ride, decision, actor, event.correlationId, {
-            payload: { riderId: ride.riderId, category: ride.category, regionId: ride.regionId },
+            // The H3 market cell of the pickup (analytics supply/demand), not its coordinates.
+            payload: { riderId: ride.riderId, category: ride.category, regionId: ride.regionId, pickupCell: marketCell(ride.pickup.lat, ride.pickup.lon) },
           });
         }
       } else if ((event.eventType === "PaymentFailed" || event.eventType === "PaymentCancelled") && CANCELLABLE_BY_PAYMENT.has(ride.state)) {

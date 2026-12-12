@@ -1,4 +1,5 @@
 import { backoffMs, createProducer, createSleeper, describeError, type KafkaClient, type Logger } from "./client.ts";
+import { consumeBatch, countConsumed } from "./telemetry.ts";
 
 export interface StreamMessage {
   topic: string;
@@ -31,6 +32,11 @@ export interface StreamConsumerOptions {
   handleBatch: (messages: StreamMessage[]) => Promise<StreamRejection[]>;
   log: Logger;
   maxBackoffMs?: number;
+  /**
+   * Start positions that override the committed offsets once (a state
+   * rebuild replays from a timestamp). Applied when the partition is assigned.
+   */
+  startAt?: { partition: number; offset: string }[];
 }
 
 /**
@@ -52,6 +58,7 @@ export function createStreamConsumer(options: StreamConsumerOptions) {
 
   async function reject(rejections: StreamRejection[]) {
     if (rejections.length === 0) return;
+    countConsumed(options.groupId, options.topic, "rejected", rejections.length);
     for (const { message, reason } of rejections) {
       options.log.warn({ group: options.groupId, topic: message.topic, partition: message.partition, offset: message.offset, reason }, "stream message rejected");
     }
@@ -128,12 +135,16 @@ export function createStreamConsumer(options: StreamConsumerOptions) {
             value: message.value ?? null,
           }));
           // Stopped mid-batch: nothing is committed, the next owner of the partition replays it.
-          if (!(await apply(messages))) return;
+          const headers = batch.messages.map((message) => message.headers);
+          if (!(await consumeBatch(options.groupId, batch.topic, headers, () => apply(messages)))) return;
+          countConsumed(options.groupId, batch.topic, "processed", messages.length);
           const last = messages.at(-1)!.offset;
           resolveOffset(last);
           await consumer.commitOffsets([{ topic: batch.topic, partition: batch.partition, offset: (BigInt(last) + 1n).toString() }]);
         },
       });
+      // run() returns at once; seeks of partitions not yet assigned are applied on assignment.
+      for (const { partition, offset } of options.startAt ?? []) consumer.seek({ topic: options.topic, partition, offset });
     },
 
     async stop() {

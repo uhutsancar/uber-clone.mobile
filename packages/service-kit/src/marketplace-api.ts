@@ -112,7 +112,7 @@ export function createServiceClient(options: {
     schema: S,
     extra: { body?: unknown; requestId: string; userId?: string; driverId?: string },
   ): Promise<z.infer<S>> {
-    const token = await options.sign({
+    const token = options.sign({
       audience: options.audience,
       scope,
       clerkSubject: `service:${options.caller}`,

@@ -28,6 +28,7 @@ export type {
 export { ResolvedUserSchema } from "./identity-api.ts";
 export type { ResolvedUser } from "./identity-api.ts";
 export { InternalQuoteSchema } from "./pricing-api.ts";
+export { SURGE_HEALTH_KEY, surgeKey } from "./surge-api.ts";
 export type { InternalQuote } from "./pricing-api.ts";
 export {
   DispatchContextSchema,

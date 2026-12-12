@@ -65,8 +65,10 @@ export const QuoteRequestSchema = z.strictObject({
 });
 
 export const FareLineSchema = z.object({
-  code: z.enum(["BASE", "DISTANCE", "TIME", "MINIMUM_FARE_ADJUSTMENT"]),
+  code: z.enum(["BASE", "DISTANCE", "TIME", "MINIMUM_FARE_ADJUSTMENT", "SURGE"]),
   amountMinor: AmountMinorSchema,
+  /** SURGE only: the multiplier in thousandths (1250 = x1.25) that priced the line. */
+  multiplierMilli: z.number().int().min(1001).max(10_000).optional(),
 });
 
 /** POST /v1/quotes: immutable, expires; booking needs its quoteId. The polyline is for display only. */
@@ -81,6 +83,8 @@ export const QuoteSchema = z.object({
   durationSec: z.number().int().nonnegative(),
   pricingVersion: z.string(),
   surgeVersion: z.string().nullable(),
+  /** Shown to the rider with the total: 1 when the base policy priced the trip. */
+  surgeMultiplier: z.number().min(1).max(10),
   expiresAt: z.iso.datetime(),
   route: z.object({ source: z.literal("google_routes"), polyline: z.string().nullable() }),
 });

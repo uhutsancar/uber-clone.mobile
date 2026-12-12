@@ -214,9 +214,9 @@ test("IDOR: query, identity headers and forged internal tokens cannot select ano
 
   // Services are not reachable around the gateway without a valid, audience-bound token.
   const wrongAudience = await createInternalTokenSigner(JSON.stringify(internalKeys.privateKey.export({ format: "jwk" })));
-  const driverToken = await wrongAudience({ audience: "driver", scope: "user", clerkSubject: "user_b", userId: b.body.id, requestId: "req-direct-1" });
+  const driverToken = wrongAudience({ audience: "driver", scope: "user", clerkSubject: "user_b", userId: b.body.id, requestId: "req-direct-1" });
   const strangerSigner = await createInternalTokenSigner(JSON.stringify(generateKeyPairSync("ed25519").privateKey.export({ format: "jwk" })));
-  const foreignToken = await strangerSigner({ audience: "identity", scope: "user", clerkSubject: "user_b", userId: b.body.id, requestId: "req-direct-2" });
+  const foreignToken = strangerSigner({ audience: "identity", scope: "user", clerkSubject: "user_b", userId: b.body.id, requestId: "req-direct-2" });
   const attempts: Record<string, string>[] = [{}, { "x-user-id": b.body.id }, { "x-internal-token": driverToken }, { "x-internal-token": foreignToken }];
   for (const headers of attempts) {
     const direct = await call("/v1/me", { base: identityUrl, headers });

@@ -13,11 +13,14 @@
     "test": "node --test \"test/*.test.ts\""
   },
   "dependencies": {
+    "@opentelemetry/api": "~1.10.0",
     "@uber-clone/contracts": "*",
     "@uber-clone/db": "*",
+    "@uber-clone/geo": "*",
     "@uber-clone/kafka": "*",
     "@uber-clone/service-kit": "*",
     "fastify": "^5.12.8",
+    "ioredis": "^6.1.1",
     "zod": "^4.0.0"
   },
   "devDependencies": {

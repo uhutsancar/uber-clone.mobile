@@ -43,9 +43,14 @@ const FIELDS = ["online", "eligible", "busy", "risk", "cat", "gen", "lgen", "rcv
 /**
  * Region first, then index, then eligibility and freshness (docs/spec/05a
  * §5.5): the S2 cap cover picks the bounded set of shards, GEOSEARCH grows the
- * radius (1/2/4/8 km) until enough candidates or the budget ends, metadata is
+ * radius step by step until enough candidates or the budget ends, metadata is
  * read in one pipeline per round and every candidate is checked against its
- * hash, so a stale or busy GEO member never comes back.
+ * hash, so a stale or busy GEO member never comes back. A full raw window
+ * (COUNT members) means this radius has more members than were read: the next
+ * round reads deeper at the same radius (COUNT doubles, up to 8x) before the
+ * radius grows, so a minority category or many stale members in a dense area
+ * cannot hide matchable drivers behind the same nearest window (docs/spec/06
+ * nearby benchmark).
  */
 export function createNearbySearch(deps: { redis: Redis; index: LiveIndex; zones: () => readonly CompiledZone[]; config: MarketplaceConfig; now?: () => number }) {
   const { redis, config } = deps;
@@ -63,18 +68,24 @@ export function createNearbySearch(deps: { redis: Redis; index: LiveIndex; zones
     const started = now();
     const seen = new Set<string>();
     const found = new Map<string, NearbyCandidate>();
+    const radii = config.nearby.radiiM;
+    const maxCount = config.nearby.rawCount * 8;
+    let count = config.nearby.rawCount;
+    let step = 0;
     let rounds = 0;
-    for (const radius of config.nearby.radiiM) {
+    while (step < radii.length) {
       if (rounds > 0 && now() - started > config.nearby.budgetMs) break;
       rounds++;
       const search = redis.pipeline();
       for (const shard of shards) {
-        search.geosearch(shardKeys(shard).geo, "FROMLONLAT", query.lon, query.lat, "BYRADIUS", radius, "m", "ASC", "COUNT", config.nearby.rawCount);
+        search.geosearch(shardKeys(shard).geo, "FROMLONLAT", query.lon, query.lat, "BYRADIUS", radii[step]!, "m", "ASC", "COUNT", count);
       }
       const replies = (await search.exec()) ?? [];
+      let truncated = false;
       const fresh: { shard: string; driverId: string }[] = [];
       replies.forEach(([error, members], index) => {
         if (error) throw error;
+        if ((members as string[]).length === count) truncated = true;
         for (const driverId of members as string[]) {
           if (seen.has(driverId)) continue;
           seen.add(driverId);
@@ -83,6 +94,8 @@ export function createNearbySearch(deps: { redis: Redis; index: LiveIndex; zones
       });
       if (fresh.length > 0) await inspect(fresh, query, found);
       if (found.size >= query.limit) break;
+      if (truncated && count < maxCount) count *= 2;
+      else step++;
     }
 
     const candidates = [...found.values()]

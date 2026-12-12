@@ -66,7 +66,7 @@ const sign = signerKey ? await createInternalTokenSigner(signerKey, "marketplace
 const serviceTimeoutMs = intFromEnv(env, "SERVICE_TIMEOUT_MS", 3_000, 200, 10_000);
 
 const kafka = createKafka(kafkaBrokersFromEnv(env), "marketplace");
-const producer = createProducer(kafka);
+const producer = createProducer(kafka, { messageTimeoutMs: config.gps.ackTimeoutMs });
 let producerReady: Promise<Producer> | null = null;
 /** Connects once, on first use; a failed connect is retried by the next call. */
 function connectedProducer(): Promise<Producer> {

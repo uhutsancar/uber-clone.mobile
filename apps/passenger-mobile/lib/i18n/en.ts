@@ -106,6 +106,8 @@ export const en = {
     tripTime: (t: string) => `${t} trip`,
     drivers: (n: number | null) =>
       n === null ? "Checking drivers" : n === 0 ? "No drivers nearby yet" : `${plural(n, "driver", "drivers")} nearby`,
+    /** The multiplier is already in the price shown. */
+    surge: (multiplier: string) => `High demand · ×${multiplier} included`,
     matchNote: "The nearest driver is matched after you book. If no driver is found, you are not charged.",
     payment: "Payment",
     newCard: "Add card at checkout",

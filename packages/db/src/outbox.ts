@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { context, propagation } from "@opentelemetry/api";
 import type pg from "pg";
 
 /** Schemas that own an outbox and inbox table (migration 0007). Also guards the SQL identifier. */
@@ -20,6 +21,12 @@ export interface NewOutboxEvent {
   regionId?: string | null;
   schemaVersion?: number;
   payload: Record<string, unknown>;
+}
+
+function traceContext(): { traceContext?: string } {
+  const carrier: Record<string, string> = {};
+  propagation.inject(context.active(), carrier);
+  return carrier.traceparent ? { traceContext: carrier.traceparent } : {};
 }
 
 /**
@@ -49,6 +56,8 @@ export async function appendOutboxEvent(
     causationId: event.causationId ?? null,
     regionId: event.regionId ?? null,
     payload: event.payload,
+    // W3C traceparent of the writing request (when traced): the relay sends it as a Kafka header.
+    ...traceContext(),
   };
   await client.query(
     `INSERT INTO ${schema}.outbox_events

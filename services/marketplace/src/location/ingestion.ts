@@ -1,3 +1,4 @@
+import { metrics } from "@opentelemetry/api";
 import {
   LOCATION_GPS_TOPIC,
   type GpsPoint,
@@ -7,7 +8,7 @@ import {
   type LocationBatchResult,
 } from "@uber-clone/contracts";
 import { REDIS_GEO_MAX_LAT, findZone, marketCell, normalizeHeading, pointToS2Token, type CompiledZone } from "@uber-clone/geo";
-import type { Producer } from "@uber-clone/kafka";
+import { traceHeaders, type Producer } from "@uber-clone/kafka";
 import type { Redis } from "ioredis";
 import type pg from "pg";
 
@@ -59,6 +60,9 @@ function plausibleSpeed(speed: number | null | undefined): number | null {
  * acknowledgement is the batch answered (`kafka_acked`); without Kafka the
  * answer is 503 and the app keeps its buffer.
  */
+/** GPS points by result and (enumerated) rejection reason: never per driver. */
+const gpsPoints = metrics.getMeter("marketplace").createCounter("gps.points", { description: "Ingested GPS points by result" });
+
 export function createIngestion(deps: {
   pool: pg.Pool;
   redis: Redis;
@@ -146,7 +150,7 @@ export function createIngestion(deps: {
           const producer = await deps.producer();
           await producer.send({
             topic: LOCATION_GPS_TOPIC,
-            messages: accepted.map((fix) => ({ key: driverId, value: JSON.stringify(fix), headers: { "event-id": fix.eventId } })),
+            messages: accepted.map((fix) => ({ key: driverId, value: JSON.stringify(fix), headers: { ...traceHeaders(), "event-id": fix.eventId } })),
           });
         } catch {
           throw new IngestionError("telemetry_unavailable");
@@ -154,6 +158,8 @@ export function createIngestion(deps: {
         const highest = accepted.at(-1)!.sequence;
         await runScript(deps.redis, "mktHighWater", [highWaterKey(driverId)], [generation, highest, 6 * 3600]).catch(() => undefined);
       }
+      if (accepted.length > 0) gpsPoints.add(accepted.length, { result: "accepted", reason: "none" });
+      for (const rejection of rejected) gpsPoints.add(1, { result: "rejected", reason: rejection.reason });
       const highestSequence = accepted.length > 0 ? accepted.at(-1)!.sequence : null;
       return { accepted: accepted.length, highestSequence, rejected, durability: "kafka_acked", serverTime: receivedAt };
     },

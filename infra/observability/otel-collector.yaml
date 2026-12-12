@@ -1,0 +1,65 @@
+# Faz 6B OpenTelemetry Collector (contrib). Services push OTLP/HTTP; the collector also
+# scrapes Kafka (brokers, partitions, consumer-group lag) and Redis (memory, evictions,
+# clients). Metrics -> Prometheus exporter (scraped by Prometheus), traces -> Tempo,
+# logs -> Loki (native OTLP). No secrets in this file: the Redis password is a mounted secret.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+  kafkametrics:
+    brokers: [kafka:29092]
+    scrapers: [brokers, topics, consumers]
+    collection_interval: 15s
+  redis:
+    endpoint: redis:6379
+    username: admin
+    password: ${file:/run/secrets/redis_admin_password}
+    collection_interval: 15s
+    metrics:
+      redis.maxmemory:
+        enabled: true
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 240
+    spike_limit_mib: 60
+  batch:
+    send_batch_size: 2048
+    timeout: 2s
+
+exporters:
+  # job = service.name (resource attributes stay on target_info): queries filter by job.
+  prometheus:
+    endpoint: 0.0.0.0:8889
+    # A stopped service's series go stale after 90 s (services push every 10 s), so
+    # absence-based alerts fire in minutes, not after the 5-minute default.
+    metric_expiration: 90s
+  otlphttp/tempo:
+    endpoint: http://tempo:4318
+  otlphttp/loki:
+    endpoint: http://loki:3100/otlp
+
+service:
+  telemetry:
+    metrics:
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlphttp/tempo]
+    metrics:
+      receivers: [otlp, kafkametrics, redis]
+      processors: [memory_limiter, batch]
+      exporters: [prometheus]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlphttp/loki]

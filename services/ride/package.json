@@ -15,6 +15,7 @@
   "dependencies": {
     "@uber-clone/contracts": "*",
     "@uber-clone/db": "*",
+    "@uber-clone/geo": "*",
     "@uber-clone/kafka": "*",
     "@uber-clone/service-kit": "*",
     "fastify": "^5.12.8",

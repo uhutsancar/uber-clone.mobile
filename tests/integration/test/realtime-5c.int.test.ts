@@ -175,14 +175,17 @@ const ticketFor = (userId: string, driverId?: string, audience: "realtime" | "ri
 const recorded = new WeakMap<Socket, { events: Map<string, Record<string, any>[]>; trace: string[] }>();
 
 /** A client that fetches a fresh single-use ticket on every (re)connect, as the apps do. */
-function connect(url: string, ticket: () => Promise<string | undefined>, options: { reconnection?: boolean } = {}): Promise<Socket> {
+function connect(url: string, ticket: () => string | undefined, options: { reconnection?: boolean } = {}): Promise<Socket> {
   const socket = connectClient(url, {
     transports: ["websocket"],
     forceNew: true,
     reconnection: options.reconnection ?? false,
     reconnectionDelay: 100,
     reconnectionDelayMax: 500,
-    auth: (callback) => void ticket().then((value) => callback(value === undefined ? {} : { ticket: value })),
+    auth: (callback) => {
+      const value = ticket();
+      callback(value === undefined ? {} : { ticket: value });
+    },
   });
   const record = { events: new Map<string, Record<string, any>[]>(), trace: [] as string[] };
   recorded.set(socket, record);
@@ -275,7 +278,7 @@ let outsider: Socket;
 // --- tests ---
 
 test("tickets: missing, foreign-audience, forged and reused tickets are refused", async () => {
-  const refused = async (ticket: () => Promise<string | undefined>) => {
+  const refused = async (ticket: () => string | undefined) => {
     const error = await connect(A.url, ticket).then(
       () => assert.fail("connected"),
       (failure: Error & { data?: { code?: string } }) => failure,
@@ -283,15 +286,15 @@ test("tickets: missing, foreign-audience, forged and reused tickets are refused"
     assert.equal(error.message, "unauthorized");
     assert.equal(error.data?.code, "invalid_ticket");
   };
-  await refused(async () => undefined);
+  await refused(() => undefined);
   await refused(() => ticketFor(randomUUID(), undefined, "ride"));
   const forger = await createInternalTokenSigner(JSON.stringify(generateKeyPairSync("ed25519").privateKey.export({ format: "jwk" })));
   await refused(() => forger({ audience: "realtime", scope: "realtime:connect", clerkSubject: "user_x", userId: randomUUID(), requestId: "it" }));
 
-  const ticket = await ticketFor(randomUUID());
-  const first = await connect(A.url, async () => ticket);
+  const ticket = ticketFor(randomUUID());
+  const first = await connect(A.url, () => ticket);
   assert.ok(first.connected);
-  await refused(async () => ticket); // same ticket on another replica as well
+  await refused(() => ticket); // same ticket on another replica as well
   first.close();
 });
 
@@ -389,10 +392,10 @@ test("session expiry: session.expiring, auth.refresh with a fresh ticket, discon
   const dropped = await userSocket(short.url, randomUUID());
   const expiring = collect(kept, SOCKET_EVENTS.sessionExpiring);
   await waitForSockets("session.expiring", async () => expiring.length > 0, [kept]);
-  assert.deepEqual(await ack(kept, SOCKET_EVENTS.authRefresh, { ticket: await ticketFor(randomUUID()) }), { ok: false, code: "invalid_ticket" }, "another user's ticket");
+  assert.deepEqual(await ack(kept, SOCKET_EVENTS.authRefresh, { ticket: ticketFor(randomUUID()) }), { ok: false, code: "invalid_ticket" }, "another user's ticket");
   // Refresh halfway through the 2 s session: the new session runs 2 s from the refresh.
   await delay(1_200);
-  const refreshed = await ack(kept, SOCKET_EVENTS.authRefresh, { ticket: await ticketFor(userId) });
+  const refreshed = await ack(kept, SOCKET_EVENTS.authRefresh, { ticket: ticketFor(userId) });
   assert.equal(refreshed.ok, true);
   assert.ok(Date.parse(refreshed.expiresAt) > Date.now() + 1_500);
   await delay(1_300); // past the first expiry, before the refreshed one
