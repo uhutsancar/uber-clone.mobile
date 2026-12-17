@@ -6,13 +6,17 @@ import {
   requireUser,
   type InternalTokenVerifier,
 } from "@uber-clone/service-kit";
+import type pg from "pg";
 
 import type { UserService } from "../application/users.ts";
 import { toProfileChange, verifyClerkWebhook } from "../infrastructure/clerk-webhook.ts";
+import { registerAdminRoutes } from "./admin-routes.ts";
 
 export interface IdentityAppDeps {
   users: UserService;
   verifyInternal: InternalTokenVerifier;
+  /** Account lookup for the admin service; absent: the route does not exist. */
+  admin?: { pool: pg.Pool; verifyAdmin: InternalTokenVerifier | null };
   /** Without it the webhook route fails closed with 503. */
   webhookSigningSecret: string | null;
   ready?: () => Promise<void>;
@@ -34,6 +38,8 @@ export function buildIdentityApp(deps: IdentityAppDeps) {
     if (!user) throw new HttpError(404, "not_found", "User not found");
     return MeSchema.parse({ id: user.id, email: user.email, displayName: user.displayName, state: user.state });
   });
+
+  if (deps.admin) registerAdminRoutes(app, deps.admin);
 
   // The signature covers the exact bytes, so this route keeps the raw body.
   app.register(async (scope) => {

@@ -2,7 +2,7 @@
   "name": "@uber-clone/kafka",
   "version": "0.1.0",
   "private": true,
-  "description": "Server-only Kafka transport: transactional outbox relay and inbox consumer with DLQ (docs/spec/03 §9.3-9.4). Native client: Linux containers only.",
+  "description": "Server-only Kafka transport: transactional outbox relay and inbox consumer with DLQ. Native client: Linux containers only.",
   "type": "module",
   "main": "src/index.ts",
   "types": "src/index.ts",

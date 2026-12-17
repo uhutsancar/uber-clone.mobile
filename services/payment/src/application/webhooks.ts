@@ -31,12 +31,12 @@ const REFUND_TYPES: ReadonlySet<string> = new Set(["charge.refunded", "charge.re
 const isUuid = (value: unknown) => z.uuid().safeParse(value).success;
 
 /**
- * Webhook ingress (docs/spec/04 §8.4). The signature is checked over the raw
- * bytes before anything is stored; a valid event is inserted once by its
- * provider event id with a minimal payload (ids and type only, no customer or
- * card details). The caller answers 2xx only after this resolves, i.e. after
- * the insert committed. Live-mode events, connected-account events and
- * unhandled types are kept as IGNORED for audit and never processed.
+ * Webhook ingress. The signature is checked over the raw bytes before anything
+ * is stored; a valid event is inserted once by its provider event id with a
+ * minimal payload (ids and type only, no customer or card details). The caller
+ * answers 2xx only after this resolves, i.e. after the insert committed.
+ * Live-mode events, connected-account events and unhandled types are kept as
+ * IGNORED for audit and never processed.
  */
 export function createWebhookIngest(deps: { pool: pg.Pool; provider: PaymentProvider }) {
   return async (rawBody: Buffer, signature: string) => {

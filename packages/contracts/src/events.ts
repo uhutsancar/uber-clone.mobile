@@ -3,9 +3,9 @@ import { z } from "zod";
 import { PaymentStateSchema, RideStateSchema } from "./v1.ts";
 
 /*
- * Payloads of the ride <-> payment saga events (docs/spec/04 §8.1), carried
- * in the EventEnvelope. Only opaque ids, states and server-owned amounts: no
- * addresses, coordinates, card data or client secrets ever go on the bus.
+ * Payloads of the ride <-> payment saga events, carried in the EventEnvelope.
+ * Only opaque ids, states and server-owned amounts: no addresses, coordinates,
+ * card data or client secrets ever go on the bus.
  */
 
 export const RIDES_TOPIC = "rides.lifecycle.v1";
@@ -76,8 +76,8 @@ export const PaymentEventPayloadSchema = z.object({
 /**
  * RideRequested: the paid ride starts its driver search. pickupCell is the H3
  * market cell (resolution 8, about 0.7 km2) of the pickup: coarse enough for
- * supply/demand analytics, never the exact coordinates. Events written before
- * Faz 6 have no cell.
+ * supply/demand analytics, never the exact coordinates. Older events have no
+ * cell.
  */
 export const RideRequestedPayloadSchema = RideTransitionPayloadSchema.extend({
   riderId: z.uuid(),

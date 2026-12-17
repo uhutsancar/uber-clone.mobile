@@ -1,9 +1,9 @@
 // Perf profile only: the routing-pricing service exactly as services/routing-pricing/src/main.ts
 // wires it (quote service, surge reader on Redis, outbox relay, internal auth), except the
-// route provider, which is the labelled straight-line fixture: Google is never load tested
-// (docs/spec/06 §16.3). Reads the perf run's login and key files (seed.ts).
+// route provider, which is the labelled straight-line fixture: Google is never load tested.
+// Reads the perf run's login and key files (seed.ts).
 import { createPool, loadDbConfig } from "@uber-clone/db";
-import { createKafka, createOutboxRelay, kafkaBrokersFromEnv } from "@uber-clone/kafka";
+import { createKafkaFromEnv, createOutboxRelay } from "@uber-clone/kafka";
 import { createInternalTokenVerifier, intFromEnv, requireSecret, startService } from "@uber-clone/service-kit";
 import { Redis } from "ioredis";
 
@@ -35,7 +35,7 @@ const app = buildRoutingPricingApp({
   verifyMarketplace: null,
   logLevel: env.LOG_LEVEL ?? "warn",
 });
-const relay = createOutboxRelay({ kafka: createKafka(kafkaBrokersFromEnv(env), "routing-pricing"), pool, schema: "pricing", log: app.log });
+const relay = createOutboxRelay({ kafka: createKafkaFromEnv(env, "routing-pricing"), pool, schema: "pricing", log: app.log });
 relay.start();
 
 await startService(app, intFromEnv(env, "PORT", 8083, 1, 65535), async () => {

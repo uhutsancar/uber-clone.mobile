@@ -1,3 +1,4 @@
+import type { RetentionTask } from "@uber-clone/db";
 import type pg from "pg";
 
 import type { ProfileChange, User } from "../domain/user.ts";
@@ -29,6 +30,36 @@ export async function findById(client: pg.ClientBase | pg.Pool, id: string): Pro
   const { rows } = await client.query<UserRow>(`SELECT ${COLUMNS} FROM identity.users WHERE id = $1`, [id]);
   return toUser(rows[0]);
 }
+
+/** Account lookup for the operator console: by id, or by the exact e-mail (the newest account with it). */
+export async function findForAdmin(pool: pg.Pool, by: { userId: string } | { email: string }) {
+  const [condition, value] = "userId" in by ? ["id = $1", by.userId] : ["lower(email) = lower($1)", by.email];
+  const { rows } = await pool.query(
+    `SELECT id, email, display_name, state, created_at, updated_at FROM identity.users WHERE ${condition} ORDER BY created_at DESC LIMIT 1`,
+    [value],
+  );
+  const row = rows[0];
+  return row
+    ? {
+        userId: row.id as string,
+        email: row.email as string | null,
+        displayName: row.display_name as string | null,
+        state: row.state as string,
+        createdAt: row.created_at.toISOString() as string,
+        updatedAt: row.updated_at.toISOString() as string,
+      }
+    : null;
+}
+
+/** Clerk deliveries are only needed for deduplication while the provider may still retry them. */
+export const IDENTITY_RETENTION: RetentionTask[] = [
+  {
+    name: "clerk webhooks",
+    sql: `DELETE FROM identity.webhook_inbox WHERE (provider, event_id) IN (
+            SELECT provider, event_id FROM identity.webhook_inbox
+            WHERE status = 'PROCESSED' AND received_at < now() - interval '30 days' LIMIT $1)`,
+  },
+];
 
 /**
  * Applies a Clerk change if it is newer than the stored version and the user is

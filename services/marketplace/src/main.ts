@@ -1,12 +1,11 @@
 import { FLEET_EVENT_TYPES, FLEET_TOPIC, LOCATION_GPS_TOPIC, RIDE_EVENT_TYPES, RIDES_TOPIC } from "@uber-clone/contracts";
-import { createPool, loadDbConfig } from "@uber-clone/db";
+import { createPool, loadDbConfig, scheduleRetention } from "@uber-clone/db";
 import {
   createInboxConsumer,
-  createKafka,
+  createKafkaFromEnv,
   createProducer,
   createStreamConsumer,
   describeError,
-  kafkaBrokersFromEnv,
   type Producer,
 } from "@uber-clone/kafka";
 import {
@@ -16,19 +15,21 @@ import {
   intFromEnv,
   originFromEnv,
   readSecret,
+  redisOptionsFromEnv,
   requireSecret,
   startService,
 } from "@uber-clone/service-kit";
 import { Redis } from "ioredis";
 
 import { loadMarketplaceConfig } from "./config.ts";
-import { createDispatchEventHandler } from "./dispatch/jobs.ts";
+import { DISPATCH_RETENTION, createDispatchEventHandler } from "./dispatch/jobs.ts";
 import { createDispatchWorker } from "./dispatch/worker.ts";
 import { createFleetPresenceHandler, createGpsProjection, createRideHoldHandler } from "./location/consumers.ts";
 import { createIngestion } from "./location/ingestion.ts";
 import { shardOf } from "./location/keys.ts";
 import { createLiveIndex } from "./location/live-index.ts";
 import { createNearbySearch } from "./location/nearby.ts";
+import { LOCATION_RETENTION } from "./location/repository.ts";
 import { defineScripts } from "./location/scripts.ts";
 import { createZoneWindowPublisher } from "./location/zone-windows.ts";
 import { createZoneRegistry } from "./location/zones.ts";
@@ -46,10 +47,7 @@ const dispatchPool = createPool(loadDbConfig(domainDbEnv("DISPATCH"), { applicat
 
 // Fail fast instead of queueing: without Redis, nearby and dispatch answer 503 and consumers retry.
 const redis = new Redis({
-  host: env.REDIS_HOST?.trim() || "redis",
-  port: intFromEnv(env, "REDIS_PORT", 6379, 1, 65535),
-  username: env.REDIS_USERNAME?.trim() || "app",
-  password: requireSecret(env, "REDIS_PASSWORD"),
+  ...redisOptionsFromEnv(env),
   enableOfflineQueue: false,
   maxRetriesPerRequest: 1,
   connectTimeout: 2_000,
@@ -62,10 +60,11 @@ defineScripts(redis);
 
 const signerKey = readSecret(env, "MARKETPLACE_SERVICE_PRIVATE_JWK");
 const realtimeKey = readSecret(env, "REALTIME_SERVICE_PUBLIC_JWK");
+const adminKey = readSecret(env, "ADMIN_SERVICE_PUBLIC_JWK");
 const sign = signerKey ? await createInternalTokenSigner(signerKey, "marketplace") : null;
 const serviceTimeoutMs = intFromEnv(env, "SERVICE_TIMEOUT_MS", 3_000, 200, 10_000);
 
-const kafka = createKafka(kafkaBrokersFromEnv(env), "marketplace");
+const kafka = createKafkaFromEnv(env, "marketplace");
 const producer = createProducer(kafka, { messageTimeoutMs: config.gps.ackTimeoutMs });
 let producerReady: Promise<Producer> | null = null;
 /** Connects once, on first use; a failed connect is retried by the next call. */
@@ -104,6 +103,12 @@ const app = buildMarketplaceApp({
   config,
   verifyGateway: await createInternalTokenVerifier(requireSecret(env, "INTERNAL_TOKEN_PUBLIC_JWK"), "marketplace"),
   verifyRealtime: realtimeKey ? await createInternalTokenVerifier(realtimeKey, "marketplace", "realtime") : null,
+  admin: {
+    redis,
+    pool: locationPool,
+    zones,
+    verifyAdmin: adminKey ? await createInternalTokenVerifier(adminKey, "marketplace", "admin") : null,
+  },
   ready: async () => {
     if (!(await storeReady())) throw new Error("location/dispatch schemas are not migrated");
     if (zones().length === 0) throw new Error("no service zone is loaded");
@@ -160,8 +165,8 @@ const dispatchRequests = createInboxConsumer({
 });
 
 // Dispatch needs this service's signing key (ride reserve, route matrix). Without it no job is
-// worked: the ride service then refuses bookings (DISPATCH_ENABLED/marketplace key) or its
-// backstop ends searches as NO_DRIVER_FOUND, which releases the card hold.
+// worked: the ride service then refuses bookings, or its backstop ends searches as
+// NO_DRIVER_FOUND, which releases the card hold.
 const worker = sign
   ? createDispatchWorker({
       pool: dispatchPool,
@@ -184,6 +189,7 @@ if (!sign) app.log.warn("MARKETPLACE_SERVICE_PRIVATE_JWK is not set: dispatch is
 const publishWindows = createZoneWindowPublisher({ redis, producer: connectedProducer, regions: () => zoneRegistry.regions() });
 
 let stopped = false;
+let stopRetention = () => {};
 const timers: NodeJS.Timeout[] = [];
 /** One run at a time per timer (no overlap when a run is slow). */
 function every(ms: number, name: string, task: () => Promise<unknown>) {
@@ -211,6 +217,11 @@ async function startWhenMigrated() {
   }
   if (stopped) return;
   await zoneRegistry.refresh().catch((error: unknown) => app.log.error({ err: describeError(error) }, "service zones not loaded"));
+  const retention = [
+    scheduleRetention({ pool: locationPool, schema: "location", tasks: LOCATION_RETENTION, log: app.log }),
+    scheduleRetention({ pool: dispatchPool, schema: "dispatch", tasks: DISPATCH_RETENTION, log: app.log }),
+  ];
+  stopRetention = () => retention.forEach((stop) => stop());
   every(60_000, "zone refresh", () => zoneRegistry.refresh());
   // Fail closed until each shard is rebuilt from PostgreSQL (after a Redis loss as well).
   every(2_000, "live index rebuild", perRegion(async (regionId) => {
@@ -230,6 +241,7 @@ async function startWhenMigrated() {
 await startService(app, intFromEnv(env, "PORT", 8085, 1, 65535), async () => {
   stopped = true;
   for (const timer of timers) clearInterval(timer);
+  stopRetention();
   await worker?.stop();
   await Promise.all([gps.stop(), fleetPresence.stop(), rideHolds.stop(), dispatchRequests.stop()]);
   if (producerReady) await producer.disconnect();

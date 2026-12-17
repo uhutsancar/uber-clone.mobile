@@ -363,7 +363,7 @@ export async function findAssignment(db: Db, rideId: string) {
   return row ? { offerId: row.offer_id, driverId: row.driver_id, state: row.state, fencingToken: Number(row.fencing_token) } : null;
 }
 
-// --- Driver-side reads and the durable sweepers (Faz 5B) ---
+// --- Driver-side reads and the durable sweepers ---
 
 /** The driver's live hold (at most one: active_assignments.driver_id is unique). */
 export async function findDriverAssignment(db: Db, driverId: string) {

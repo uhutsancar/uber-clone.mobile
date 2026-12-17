@@ -87,6 +87,27 @@ export async function insertDriver(
   return driverId;
 }
 
+/** Drivers for the operator console, the most recently changed first. */
+export async function listForAdmin(pool: pg.Pool, filter: { eligibility?: Eligibility; driverId?: string; userId?: string }, limit: number) {
+  const { rows } = await pool.query<DriverRow & { updatedAt: Date }>(
+    `${SELECT.replace("SELECT d.id,", 'SELECT d.updated_at AS "updatedAt", d.id,')}
+     WHERE ($1::text IS NULL OR d.eligibility = $1) AND ($2::uuid IS NULL OR d.id = $2) AND ($3::uuid IS NULL OR d.user_id = $3)
+     ORDER BY d.updated_at DESC LIMIT $4`,
+    [filter.eligibility ?? null, filter.driverId ?? null, filter.userId ?? null, limit],
+  );
+  return rows.map((row) => ({ driver: toDriver(row)!, updatedAt: row.updatedAt }));
+}
+
+export async function personalData(pool: pg.Pool, userId: string): Promise<Record<string, unknown>> {
+  const { rows } = await pool.query(
+    `SELECT d.id AS "driverId", d.eligibility, d.online_intent AS online, d.created_at AS "createdAt",
+            v.category, v.seats, v.plate_ref AS "plateRef", v.active AS "vehicleActive"
+     FROM fleet.drivers d LEFT JOIN fleet.vehicles v ON v.driver_id = d.id WHERE d.user_id = $1`,
+    [userId],
+  );
+  return { driverProfile: rows };
+}
+
 export async function recordIdentityVersion(client: pg.ClientBase, driverId: string, userVersion: number) {
   await client.query("UPDATE fleet.drivers SET identity_user_version = $2 WHERE id = $1", [driverId, userVersion]);
 }

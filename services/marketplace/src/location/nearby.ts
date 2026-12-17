@@ -41,16 +41,15 @@ export class LocationIndexNotReadyError extends Error {
 const FIELDS = ["online", "eligible", "busy", "risk", "cat", "gen", "lgen", "rcv", "acc", "idx", "flat", "flon", "hdg", "idle"] as const;
 
 /**
- * Region first, then index, then eligibility and freshness (docs/spec/05a
- * §5.5): the S2 cap cover picks the bounded set of shards, GEOSEARCH grows the
- * radius step by step until enough candidates or the budget ends, metadata is
- * read in one pipeline per round and every candidate is checked against its
- * hash, so a stale or busy GEO member never comes back. A full raw window
- * (COUNT members) means this radius has more members than were read: the next
- * round reads deeper at the same radius (COUNT doubles, up to 8x) before the
- * radius grows, so a minority category or many stale members in a dense area
- * cannot hide matchable drivers behind the same nearest window (docs/spec/06
- * nearby benchmark).
+ * Region first, then index, then eligibility and freshness: the S2 cap cover
+ * picks the bounded set of shards, GEOSEARCH grows the radius step by step
+ * until enough candidates or the budget ends, metadata is read in one pipeline
+ * per round and every candidate is checked against its hash, so a stale or busy
+ * GEO member never comes back. A full raw window (COUNT members) means this
+ * radius has more members than were read: the next round reads deeper at the
+ * same radius (COUNT doubles, up to 8x) before the radius grows, so a minority
+ * category or many stale members in a dense area cannot hide matchable drivers
+ * behind the same nearest window.
  */
 export function createNearbySearch(deps: { redis: Redis; index: LiveIndex; zones: () => readonly CompiledZone[]; config: MarketplaceConfig; now?: () => number }) {
   const { redis, config } = deps;

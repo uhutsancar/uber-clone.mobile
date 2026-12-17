@@ -9,11 +9,10 @@
   },
   "scripts": {
     "start": "node src/main.ts",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "node --test \"test/*.test.ts\""
+    "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "@clerk/backend": "^3.37.0",
+    "@uber-clone/clerk-auth": "*",
     "@uber-clone/contracts": "*",
     "@uber-clone/service-kit": "*",
     "fastify": "^5.12.8",

@@ -1,0 +1,24 @@
+{
+  "name": "@uber-clone/clerk-auth",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Server-only Clerk session verification shared by the public gateway and the admin service. Never import it from a mobile app.",
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test \"test/*.test.ts\""
+  },
+  "dependencies": {
+    "@clerk/backend": "^3.37.0",
+    "@uber-clone/service-kit": "*"
+  },
+  "devDependencies": {
+    "@types/node": "~24.2.1",
+    "typescript": "~6.0.3"
+  }
+}

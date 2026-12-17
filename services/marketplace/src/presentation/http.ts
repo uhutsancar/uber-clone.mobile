@@ -9,11 +9,15 @@ import {
   requireUser,
   type InternalTokenVerifier,
 } from "@uber-clone/service-kit";
+import type { CompiledZone } from "@uber-clone/geo";
 import type { FastifyRequest } from "fastify";
+import type { Redis } from "ioredis";
+import type pg from "pg";
 
 import type { MarketplaceConfig } from "../config.ts";
 import { IngestionError, type Ingestion } from "../location/ingestion.ts";
 import { LocationIndexNotReadyError, type NearbySearch } from "../location/nearby.ts";
+import { registerAdminRoutes } from "./admin-routes.ts";
 
 export interface MarketplaceAppDeps {
   ingestion: Ingestion;
@@ -23,6 +27,8 @@ export interface MarketplaceAppDeps {
   verifyGateway: InternalTokenVerifier;
   /** Realtime-issued tokens (the socket GPS path); null without its key. */
   verifyRealtime: InternalTokenVerifier | null;
+  /** Region aggregates for the admin service; absent: the routes do not exist. */
+  admin?: { redis: Redis; pool: pg.Pool; zones: () => readonly CompiledZone[]; verifyAdmin: InternalTokenVerifier | null };
   ready?: () => Promise<void>;
   logLevel?: string;
 }
@@ -106,5 +112,6 @@ export function buildMarketplaceApp(deps: MarketplaceAppDeps) {
     });
   });
 
+  if (deps.admin) registerAdminRoutes(app, deps.admin);
   return app;
 }

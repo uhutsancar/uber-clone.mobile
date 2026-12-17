@@ -1,0 +1,36 @@
+{{- if .Values.ingress.enabled }}
+{{- $ingress := .Values.ingress }}
+{{- $api := required "ingress.apiHost is required" $ingress.apiHost }}
+{{- $realtime := required "ingress.realtimeHost is required" $ingress.realtimeHost }}
+# Only the gateway API and the Socket.IO endpoint are public.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "uber.labels" (dict "root" $ "name" "ingress") | nindent 4 }}
+  {{- with $ingress.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  ingressClassName: {{ $ingress.className }}
+  {{- with $ingress.tlsSecretName }}
+  tls:
+    - hosts: [{{ $api }}, {{ $realtime }}]
+      secretName: {{ . }}
+  {{- end }}
+  rules:
+    - host: {{ $api }}
+      http:
+        paths:
+          - path: /v1
+            pathType: Prefix
+            backend:
+              service: { name: {{ .Release.Name }}-api-gateway, port: { name: http } }
+    - host: {{ $realtime }}
+      http:
+        paths:
+          - path: /socket.io
+            pathType: Prefix
+            backend:
+              service: { name: {{ .Release.Name }}-realtime, port: { name: http } }
+{{- end }}

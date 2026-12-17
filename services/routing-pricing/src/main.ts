@@ -1,12 +1,13 @@
-import { createPool, loadDbConfig } from "@uber-clone/db";
-import { createKafka, createOutboxRelay, kafkaBrokersFromEnv } from "@uber-clone/kafka";
-import { createInternalTokenVerifier, intFromEnv, readSecret, requireSecret, startService } from "@uber-clone/service-kit";
+import { createPool, loadDbConfig, scheduleRetention } from "@uber-clone/db";
+import { createKafkaFromEnv, createOutboxRelay } from "@uber-clone/kafka";
+import { createInternalTokenVerifier, intFromEnv, readSecret, redisOptionsFromEnv, requireSecret, startService } from "@uber-clone/service-kit";
 import { Redis } from "ioredis";
 
 import { createQuoteService } from "./application/quotes.ts";
 import { createElementBudget } from "./domain/route.ts";
 import { createGoogleRouteMatrixProvider } from "./infrastructure/google-route-matrix.ts";
 import { createGoogleRoutesProvider } from "./infrastructure/google-routes.ts";
+import { QUOTE_RETENTION, personalData } from "./infrastructure/quote-repository.ts";
 import { createSurgeReader } from "./infrastructure/surge-reader.ts";
 import { buildRoutingPricingApp } from "./presentation/http.ts";
 
@@ -16,14 +17,11 @@ const pool = createPool(loadDbConfig(env, { applicationName: "routing-pricing", 
 const routesKey = readSecret(env, "GOOGLE_ROUTES_API_KEY");
 const routesTimeoutMs = intFromEnv(env, "ROUTES_TIMEOUT_MS", 3_000, 500, 10_000);
 const marketplaceKey = readSecret(env, "MARKETPLACE_SERVICE_PUBLIC_JWK");
+const adminKey = readSecret(env, "ADMIN_SERVICE_PUBLIC_JWK");
 // Surge multipliers of the analytics worker. Without Redis every quote uses the base policy (x1.0).
-const redisPassword = readSecret(env, "REDIS_PASSWORD");
-const redis = redisPassword
+const redis = readSecret(env, "REDIS_PASSWORD")
   ? new Redis({
-      host: env.REDIS_HOST?.trim() || "redis",
-      port: intFromEnv(env, "REDIS_PORT", 6379, 1, 65535),
-      username: env.REDIS_USERNAME?.trim() || "app",
-      password: redisPassword,
+      ...redisOptionsFromEnv(env),
       enableOfflineQueue: false,
       maxRetriesPerRequest: 0,
       connectTimeout: 2_000,
@@ -50,8 +48,12 @@ const app = buildRoutingPricingApp({
     routesKey ? createGoogleRouteMatrixProvider({ apiKey: routesKey, timeoutMs: intFromEnv(env, "ROUTE_MATRIX_TIMEOUT_MS", 1_500, 300, 5_000), log }) : null,
   takeMatrixBudget: (elements) => matrixBudget.take(elements),
   verifyMarketplace: marketplaceKey ? await createInternalTokenVerifier(marketplaceKey, "routing-pricing", "marketplace") : null,
+  admin: {
+    verifyAdmin: adminKey ? await createInternalTokenVerifier(adminKey, "routing-pricing", "admin") : null,
+    personalData: (userId) => personalData(pool, userId),
+  },
   ready: async () => {
-    // Not ready until migration 0008 (quote details) is applied.
+    // Not ready until the quote detail columns exist.
     const { rows } = await pool.query(
       "SELECT 1 FROM information_schema.columns WHERE table_schema = 'pricing' AND table_name = 'fare_quotes' AND column_name = 'provider_source'",
     );
@@ -62,10 +64,12 @@ const app = buildRoutingPricingApp({
 if (!redis) app.log.warn("REDIS_PASSWORD is not set: surge is disabled, every quote uses the base policy");
 if (!routesKey) app.log.warn("GOOGLE_ROUTES_API_KEY is not set: POST /v1/quotes and the route matrix answer 503");
 
-const relay = createOutboxRelay({ kafka: createKafka(kafkaBrokersFromEnv(env), "routing-pricing"), pool, schema: "pricing", log: app.log });
+const relay = createOutboxRelay({ kafka: createKafkaFromEnv(env, "routing-pricing"), pool, schema: "pricing", log: app.log });
 relay.start();
+const stopRetention = scheduleRetention({ pool, schema: "pricing", tasks: QUOTE_RETENTION, log: app.log });
 
 await startService(app, intFromEnv(env, "PORT", 8083, 1, 65535), async () => {
+  stopRetention();
   await relay.stop();
   redis?.disconnect();
   await pool.end();

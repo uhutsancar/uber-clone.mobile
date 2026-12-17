@@ -1,8 +1,8 @@
 import { metrics } from "@opentelemetry/api";
 import { PAYMENTS_TOPIC, RIDES_TOPIC } from "@uber-clone/contracts";
-import { createPool, loadDbConfig } from "@uber-clone/db";
-import { createInboxConsumer, createKafka, createOutboxRelay, kafkaBrokersFromEnv, type Logger } from "@uber-clone/kafka";
-import { createInternalTokenVerifier, intFromEnv, requireSecret, startService } from "@uber-clone/service-kit";
+import { createPool, loadDbConfig, scheduleRetention } from "@uber-clone/db";
+import { createInboxConsumer, createKafkaFromEnv, createOutboxRelay, type Logger } from "@uber-clone/kafka";
+import { createInternalTokenVerifier, intFromEnv, readSecret, requireSecret, startService } from "@uber-clone/service-kit";
 
 import { createPaymentJobs } from "./application/jobs.ts";
 import { createOperationWorker } from "./application/operations.ts";
@@ -11,17 +11,19 @@ import { createPaymentService } from "./application/payments.ts";
 import { RIDE_EVENTS_ACCEPTED, handleRideEvent } from "./application/saga.ts";
 import { createWebhookIngest, createWebhookWorker } from "./application/webhooks.ts";
 import { loadStripeConfig } from "./config.ts";
+import { PAYMENT_RETENTION } from "./infrastructure/admin-queries.ts";
 import { createStripeProvider } from "./infrastructure/stripe-provider.ts";
 import { buildPaymentApp } from "./presentation/http.ts";
 
 const env = process.env;
 const stripe = loadStripeConfig(env);
+const adminKey = readSecret(env, "ADMIN_SERVICE_PUBLIC_JWK");
 const pool = createPool(loadDbConfig(env, { applicationName: "payment-service", poolMax: 10 }));
 const provider = stripe.secretKey
   ? createStripeProvider({ secretKey: stripe.secretKey, webhookSecret: stripe.webhookSecret, timeoutMs: stripe.timeoutMs })
   : null;
 
-// The saga tables come with migration 0013; until then the service is up but not ready and starts no worker.
+// Until the saga tables exist the service is up but not ready and starts no worker.
 let migrated = false;
 async function storeReady() {
   if (!migrated) {
@@ -44,6 +46,7 @@ const app = buildPaymentApp({
   cards: createCardService({ pool, provider }),
   ingestWebhook: provider && stripe.webhookSecret ? createWebhookIngest({ pool, provider }) : null,
   verifyInternal: await createInternalTokenVerifier(requireSecret(env, "INTERNAL_TOKEN_PUBLIC_JWK"), "payment"),
+  admin: { pool, verifyAdmin: adminKey ? await createInternalTokenVerifier(adminKey, "payment", "admin") : null },
   storeReady,
   onWebhookQueued: () => jobs?.poke(),
   ready: async () => {
@@ -55,7 +58,7 @@ const app = buildPaymentApp({
 if (!provider) app.log.warn("STRIPE_SECRET_KEY is not set: payment sessions answer 503 and no provider operation runs");
 if (!stripe.webhookSecret) app.log.warn("STRIPE_WEBHOOK_SECRET is not set: the Stripe webhook route answers 503");
 
-const kafka = createKafka(kafkaBrokersFromEnv(env), "payment-service");
+const kafka = createKafkaFromEnv(env, "payment-service");
 const relay = createOutboxRelay({ kafka, pool, schema: "payments", log: app.log });
 const consumer = createInboxConsumer({
   kafka,
@@ -70,11 +73,12 @@ const consumer = createInboxConsumer({
 });
 
 let stopped = false;
+let stopRetention = () => {};
 
 /**
- * Money operations nobody has settled (docs/spec/06 §15): UNKNOWN (the provider
- * result is uncertain) and REQUIRES_REVIEW counts and the oldest UNKNOWN age,
- * one query per 30 s. Alert: an UNKNOWN older than 5 minutes.
+ * Money operations nobody has settled: UNKNOWN (the provider result is
+ * uncertain) and REQUIRES_REVIEW counts and the oldest UNKNOWN age, one query
+ * per 30 s. Alert: an UNKNOWN older than 5 minutes.
  */
 let operationState = { unknown: 0, review: 0, oldestUnknownSec: 0 };
 function watchOperations() {
@@ -100,12 +104,13 @@ function watchOperations() {
 
 async function startWhenMigrated() {
   while (!stopped && !(await storeReady().catch(() => false))) {
-    app.log.warn("payments schema is not migrated (0013); workers wait");
+    app.log.warn("payments schema is not migrated; workers wait");
     await new Promise((resolve) => setTimeout(resolve, 30_000).unref());
   }
   if (stopped) return;
   relay.start();
   watchOperations();
+  stopRetention = scheduleRetention({ pool, schema: "payments", tasks: PAYMENT_RETENTION, log: app.log });
   void consumer.start().catch((error: unknown) => app.log.error({ err: String(error) }, "ride saga consumer stopped"));
   if (provider) {
     const operations = createOperationWorker({ pool, provider, log: app.log });
@@ -122,6 +127,7 @@ async function startWhenMigrated() {
 
 await startService(app, intFromEnv(env, "PORT", 8086, 1, 65535), async () => {
   stopped = true;
+  stopRetention();
   await jobs?.stop();
   await consumer.stop();
   await relay.stop();

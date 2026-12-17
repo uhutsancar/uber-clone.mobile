@@ -1,6 +1,6 @@
-// Shared setup for the Faz 3B/3C integration tests: one disposable database per
-// test file (on the test PostGIS container), real service logins, and helpers
-// for Clerk-shaped session tokens and HTTP calls. Never touches DATABASE_URL.
+// Shared setup of the integration tests: one disposable database per test file
+// (on the test PostGIS container), real service logins, and helpers for
+// Clerk-shaped session tokens and HTTP calls. Never touches DATABASE_URL.
 import { createSign, generateKeyPairSync, randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -22,6 +22,7 @@ const LOGIN_NAMES: Record<ServiceName, string> = {
   payment: "uber_payments_svc",
   location: "uber_location_svc",
   dispatch: "uber_dispatch_svc",
+  admin: "uber_admin_svc",
 };
 
 function poolAs(database: string, credentials?: { user: string; password: string }, poolMax = 5) {
@@ -90,9 +91,9 @@ export function createClerkIssuer(issuer = "https://clerk.integration.test") {
   return {
     issuer,
     publicPem: keys.publicKey.export({ type: "spki", format: "pem" }).toString(),
-    token(subject: string) {
+    token(subject: string, claims: Record<string, unknown> = {}) {
       const now = Math.floor(Date.now() / 1000);
-      const body = `${b64({ alg: "RS256", typ: "JWT", kid: "ins_test", cat: "cl_B7d4PD111AAA" })}.${b64({ iss: issuer, sub: subject, sid: "sess_1", iat: now, nbf: now, exp: now + 60 })}`;
+      const body = `${b64({ alg: "RS256", typ: "JWT", kid: "ins_test", cat: "cl_B7d4PD111AAA" })}.${b64({ iss: issuer, sub: subject, sid: "sess_1", iat: now, nbf: now, exp: now + 60, ...claims })}`;
       return `${body}.${createSign("RSA-SHA256").update(body).sign(keys.privateKey).toString("base64url")}`;
     },
   };

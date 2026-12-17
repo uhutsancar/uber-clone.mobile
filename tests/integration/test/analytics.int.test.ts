@@ -1,4 +1,4 @@
-// Faz 6A: the analytics worker against a real Kafka broker, Redis and PostGIS
+// The analytics worker against a real Kafka broker, Redis and PostGIS
 // (test profile). Events go through real topics and stream consumers; windows
 // are closed with a controlled clock so every boundary is deterministic.
 // Checked: distinct demand/supply (retries, duplicate deliveries and GPS
@@ -30,7 +30,7 @@ import { createTestDatabase } from "./harness.ts";
 import { createTopics, kafka, memoryLog, waitFor } from "./kafka-harness.ts";
 
 const run = Date.now().toString(36);
-const TOPICS = { gps: `it6a.${run}.gps`, rides: `it6a.${run}.rides`, fleet: `it6a.${run}.fleet` };
+const TOPICS = { gps: `it-analytics.${run}.gps`, rides: `it-analytics.${run}.rides`, fleet: `it-analytics.${run}.fleet` };
 const WINDOW = 30_000;
 const config: WindowConfig = { windowMs: WINDOW, latenessMs: 10_000, freshnessMs: 30_000, rollingWindows: 10, pruneAfterMs: 3_600_000, policy: SANDBOX_SURGE_POLICY };
 /** Two positions in neighbouring H3 market cells of the Bursa zone. */
@@ -62,7 +62,7 @@ before(async () => {
   ]);
   producer = createProducer(kafka);
   await producer.connect();
-  db = await createTestDatabase("an6a", ["pricing"]);
+  db = await createTestDatabase("analytics", ["pricing"]);
 });
 
 after(async () => {
@@ -104,7 +104,7 @@ function rideEvent(eventType: string, rideId: string, version: number, at: numbe
     aggregateVersion: version,
     occurredAt: new Date(at).toISOString(),
     producer: "ride-service",
-    correlationId: `it6a-${rideId}`,
+    correlationId: `it-analytics-${rideId}`,
     causationId: null,
     regionId: "bursa",
     payload: { rideId, state: "SEARCHING", ...payload },
@@ -124,7 +124,7 @@ function fleetEvent(driverId: string, online: boolean, version: number, at: numb
     aggregateVersion: version,
     occurredAt: new Date(at).toISOString(),
     producer: "driver-service",
-    correlationId: `it6a-${driverId}`,
+    correlationId: `it-analytics-${driverId}`,
     causationId: null,
     regionId: null,
     payload: { driverId, eligibility: "ELIGIBLE", online, sessionId: online ? randomUUID() : null, sessionGeneration: version, category: "STANDARD", seats: 4 },
@@ -188,7 +188,7 @@ test("real Kafka: distinct demand and supply; duplicates, retries, GPS message c
     [TOPICS.fleet, createFleetHandler],
   ] as const;
   for (const [topic, create] of groups) {
-    const consumer = createStreamConsumer({ kafka, groupId: `it6a-${run}-${topic}`, topic, fromBeginning: true, handleBatch: create(deps()), log: memoryLog().log });
+    const consumer = createStreamConsumer({ kafka, groupId: `it-analytics-${run}-${topic}`, topic, fromBeginning: true, handleBatch: create(deps()), log: memoryLog().log });
     consumers.push(consumer);
     void consumer.start();
   }
@@ -224,7 +224,7 @@ test("replay: a restarted consumer and a full re-read of the topic change nothin
     const handle = create(deps());
     const consumer = createStreamConsumer({
       kafka,
-      groupId: `it6a-${run}-${topic}-replay`,
+      groupId: `it-analytics-${run}-${topic}-replay`,
       topic,
       fromBeginning: true,
       handleBatch: async (messages) => {
@@ -256,7 +256,7 @@ test("state rebuild: after a loss of the Redis state, replaying from a timestamp
     [TOPICS.rides, createRideHandler],
     [TOPICS.fleet, createFleetHandler],
   ] as const) {
-    const groupId = `it6a-${run}-${topic}`;
+    const groupId = `it-analytics-${run}-${topic}`;
     const startAt = await rebuild.plan(groupId, topic, from);
     assert.ok(startAt.length > 0);
     plans.push({ groupId, topic, startAt, handleBatch: rebuild.track(groupId, create(deps())) });
@@ -323,7 +323,7 @@ test("bounded surge reaches the quote; stale aggregates price at base; a quote n
   const rider = randomUUID();
   const request = { pickup: { lat: A.lat, lon: A.lon }, dropoff: { lat: 40.21, lon: 29.1 }, category: "STANDARD" as const };
 
-  const baseQuote = await quotes.create(rider, request, "it6a");
+  const baseQuote = await quotes.create(rider, request, "it-analytics");
   assert.equal(baseQuote.surgeMultiplier, 1);
   assert.equal(baseQuote.surgeVersion, null, "no analytics yet: base policy");
 
@@ -344,7 +344,7 @@ test("bounded surge reaches the quote; stale aggregates price at base; a quote n
   assert.equal(multipliers[SANDBOX_SURGE_POLICY.minWindows - 1], 1000 + SANDBOX_SURGE_POLICY.maxStepMilli);
   for (let i = 1; i < multipliers.length; i++) assert.ok(multipliers[i]! - multipliers[i - 1]! <= SANDBOX_SURGE_POLICY.maxStepMilli);
 
-  const surged = await quotes.create(rider, request, "it6a");
+  const surged = await quotes.create(rider, request, "it-analytics");
   const expected = multipliers.at(-1)!;
   assert.equal(surged.surgeMultiplier, expected / 1000);
   assert.match(surged.surgeVersion ?? "", /^surge-sandbox-2026-12-v1@/);
@@ -355,7 +355,7 @@ test("bounded surge reaches the quote; stale aggregates price at base; a quote n
 
   // The worker stops (no window closes): once the aggregates are stale, quotes use the base policy.
   clock.now += 3 * WINDOW + config.latenessMs;
-  const stale = await quotes.create(rider, request, "it6a");
+  const stale = await quotes.create(rider, request, "it-analytics");
   assert.equal(stale.surgeMultiplier, 1);
   assert.equal(stale.surgeVersion, null);
   assert.equal(stale.amountMinor, baseQuote.amountMinor);
@@ -369,7 +369,7 @@ test("a down Redis gives the base policy, never a failed quote", async () => {
   const broken = new Redis({ host: "127.0.0.1", port: 1, lazyConnect: true, enableOfflineQueue: false, maxRetriesPerRequest: 0 });
   broken.on("error", () => undefined);
   const quotes = createQuoteService({ pool: db.pools.pricing, routes, surge: createSurgeReader({ redis: broken }), ttlSeconds: 120 });
-  const quote = await quotes.create(randomUUID(), { pickup: { lat: A.lat, lon: A.lon }, dropoff: { lat: 40.21, lon: 29.1 }, category: "STANDARD" }, "it6a");
+  const quote = await quotes.create(randomUUID(), { pickup: { lat: A.lat, lon: A.lon }, dropoff: { lat: 40.21, lon: 29.1 }, category: "STANDARD" }, "it-analytics");
   assert.equal(quote.surgeMultiplier, 1);
   broken.disconnect();
 });

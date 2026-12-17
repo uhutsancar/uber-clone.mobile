@@ -1,4 +1,4 @@
-// Faz 3A: gateway + identity + driver over real HTTP, on a disposable PostGIS
+// Gateway + identity + driver over real HTTP, on a disposable PostGIS
 // (own database per run, dropped afterwards) and a disposable Redis
 // (compose profile "test"). Each service connects with its own login role.
 import assert from "node:assert/strict";
@@ -15,7 +15,7 @@ import { Redis } from "ioredis";
 import type pg from "pg";
 
 import { buildGateway, type GatewayDeps } from "../../../services/api-gateway/src/app.ts";
-import { createClerkVerifier } from "../../../services/api-gateway/src/clerk-auth.ts";
+import { createClerkVerifier } from "@uber-clone/clerk-auth";
 import { createRedisRateLimiter } from "../../../services/api-gateway/src/rate-limit.ts";
 import { ROUTES } from "../../../services/api-gateway/src/routes.ts";
 import { createDriverResolver } from "../../../services/api-gateway/src/driver-resolver.ts";

@@ -6,7 +6,7 @@ import { z } from "zod";
  * must stay free of server-only dependencies.
  */
 
-/** Every non-2xx JSON body (docs/spec/03 §10.1). */
+/** Every non-2xx JSON body. */
 export const ApiErrorSchema = z.object({
   code: z.string(),
   message: z.string(),
@@ -45,7 +45,7 @@ export const DriverAvailabilityCommandSchema = z.strictObject({
   expectedVersion: z.number().int().nonnegative().optional(),
 });
 
-/** Integer minor units (cents for USD); never a binary float amount (docs/spec/03 §7.2). */
+/** Integer minor units (cents for USD); never a binary float amount. */
 export const AmountMinorSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const CurrencySchema = z.string().regex(/^[A-Z]{3}$/);
 
@@ -105,9 +105,9 @@ export const RideStateSchema = z.enum([
 const RidePlaceSchema = z.object({ lat: z.number(), lon: z.number(), address: z.string().nullable() });
 
 /**
- * Payment states (docs/spec/04 §8.3), owned by the payment service. AUTHORIZED
- * is a card hold, not a charge: money moves only at CAPTURED. There is no
- * client-settable "paid" field anywhere.
+ * Payment states, owned by the payment service. AUTHORIZED is a card hold, not
+ * a charge: money moves only at CAPTURED. There is no client-settable "paid"
+ * field anywhere.
  */
 export const PaymentStateSchema = z.enum([
   "CREATED",
@@ -241,7 +241,7 @@ export const RideStatsSchema = z.object({
   ),
 });
 
-/** Outbox/Kafka event envelope (docs/spec/03 §9.2). */
+/** Outbox/Kafka event envelope. */
 export const EventEnvelopeSchema = z.object({
   eventId: z.uuid(),
   eventType: z.string().min(1),

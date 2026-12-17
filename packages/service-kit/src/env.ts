@@ -41,6 +41,28 @@ export function intFromEnv(env: Env, name: string, fallback: number, min: number
   return value;
 }
 
+export function boolFromEnv(env: Env, name: string, fallback: boolean): boolean {
+  const raw = env[name]?.trim().toLowerCase();
+  if (!raw) return fallback;
+  if (raw !== "true" && raw !== "false") throw new ConfigError(`${name} must be true or false`);
+  return raw === "true";
+}
+
+/**
+ * Connection options shared by every Redis client. REDIS_TLS=true turns on
+ * certificate and host name verification (a private CA: NODE_EXTRA_CA_CERTS).
+ */
+export function redisOptionsFromEnv(env: Env) {
+  const host = env.REDIS_HOST?.trim() || "redis";
+  return {
+    host,
+    port: intFromEnv(env, "REDIS_PORT", 6379, 1, 65535),
+    username: env.REDIS_USERNAME?.trim() || "app",
+    password: requireSecret(env, "REDIS_PASSWORD"),
+    ...(boolFromEnv(env, "REDIS_TLS", false) ? { tls: { servername: host } } : {}),
+  };
+}
+
 /** An http(s) origin of a private upstream, without a trailing slash. */
 export function originFromEnv(env: Env, name: string): string {
   const raw = env[name]?.trim();

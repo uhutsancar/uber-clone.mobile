@@ -1,4 +1,4 @@
-# Faz 6B Loki (single binary, filesystem, 7 days). Logs arrive from the collector via native
+# Loki (single binary, filesystem, 7 days). Logs arrive from the collector via native
 # OTLP; service.name becomes the service_name label, trace ids stay structured metadata.
 auth_enabled: false
 server:

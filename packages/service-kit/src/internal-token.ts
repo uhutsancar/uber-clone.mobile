@@ -6,11 +6,11 @@ import { z } from "zod";
 import { ConfigError } from "./env.ts";
 
 /*
- * Gateway -> service authentication (docs/spec/03 §10.1). The gateway verifies
- * the Clerk session, resolves the local user with the identity service and signs
- * a short-lived EdDSA token for exactly one audience. Services hold only the
- * public key, so they cannot mint tokens, and they never trust identity headers
- * such as X-User-Id.
+ * Gateway -> service authentication. The gateway verifies the Clerk session,
+ * resolves the local user with the identity service and signs a short-lived
+ * EdDSA token for exactly one audience. Services hold only the public key, so
+ * they cannot mint tokens, and they never trust identity headers such as
+ * X-User-Id.
  */
 
 export const INTERNAL_TOKEN_HEADER = "x-internal-token";
@@ -41,8 +41,10 @@ export type InternalScope =
   | "rides:participant"
   | "routes:matrix"
   | "location:ingest"
-  | "realtime:connect";
-export type TokenIssuer = typeof GATEWAY_ISSUER | "marketplace" | "realtime";
+  | "realtime:connect"
+  | "admin:read"
+  | "admin:write";
+export type TokenIssuer = typeof GATEWAY_ISSUER | "marketplace" | "realtime" | "admin";
 
 const SCOPES = [
   "user",
@@ -54,6 +56,8 @@ const SCOPES = [
   "routes:matrix",
   "location:ingest",
   "realtime:connect",
+  "admin:read",
+  "admin:write",
 ] as const;
 
 export interface InternalClaims {
@@ -75,13 +79,15 @@ const PayloadSchema = z.object({
   rid: z.string().min(1).max(128),
 });
 
-function parseJwk(json: string, kind: "private" | "public"): JWK {
-  let jwk: JWK;
+function parseJson(json: string, kind: "private" | "public"): JWK & { keys?: JWK[] } {
   try {
-    jwk = JSON.parse(json) as JWK;
+    return JSON.parse(json);
   } catch {
     throw new ConfigError(`The internal token ${kind} key is not a JSON Web Key`);
   }
+}
+
+function checkJwk(jwk: JWK, kind: "private" | "public"): JWK {
   if (jwk.kty !== "OKP" || jwk.crv !== "Ed25519") {
     throw new ConfigError(`The internal token ${kind} key must be an Ed25519 JWK`);
   }
@@ -100,7 +106,7 @@ const HEADER = Buffer.from(JSON.stringify({ alg: ALG, typ: TYPE })).toString("ba
  * one token per request, so this sat on its hot path. Verification stays on jose.
  */
 export async function createInternalTokenSigner(privateJwkJson: string, issuer: TokenIssuer = GATEWAY_ISSUER) {
-  const key = createPrivateKey({ key: parseJwk(privateJwkJson, "private") as Record<string, string>, format: "jwk" });
+  const key = createPrivateKey({ key: checkJwk(parseJson(privateJwkJson, "private"), "private") as Record<string, string>, format: "jwk" });
   return (claims: InternalClaims): string => {
     const iat = Math.floor(Date.now() / 1000);
     const payload = Buffer.from(
@@ -124,19 +130,19 @@ export async function createInternalTokenSigner(privateJwkJson: string, issuer: 
   };
 }
 
-/** Verifies tokens of one issuer (its public key) for this service's audience. */
+/**
+ * Verifies tokens of one issuer for this service's audience. The setting is the issuer's public
+ * JWK or, while its key is being rotated, a key set ({"keys": [new, old]}).
+ */
 export async function createInternalTokenVerifier(publicJwkJson: string, audience: ServiceAudience, issuer: TokenIssuer = GATEWAY_ISSUER) {
-  const key = await importJWK(parseJwk(publicJwkJson, "public"), ALG);
+  const parsed = parseJson(publicJwkJson, "public");
+  const jwks = parsed.keys ?? [parsed];
+  if (jwks.length === 0) throw new ConfigError("The internal token public key set is empty");
+  const keys = await Promise.all(jwks.map((jwk) => importJWK(checkJwk(jwk, "public"), ALG)));
+  const options = { issuer, audience, algorithms: [ALG], typ: TYPE, maxTokenAge: `${TTL_SECONDS + 5}s`, clockTolerance: 5 };
   return async (token: string): Promise<InternalClaims | null> => {
     try {
-      const { payload } = await jwtVerify(token, key, {
-        issuer,
-        audience,
-        algorithms: [ALG],
-        typ: TYPE,
-        maxTokenAge: `${TTL_SECONDS + 5}s`,
-        clockTolerance: 5,
-      });
+      const { payload } = await Promise.any(keys.map((key) => jwtVerify(token, key, options)));
       const claims = PayloadSchema.safeParse(payload);
       if (!claims.success) return null;
       return {

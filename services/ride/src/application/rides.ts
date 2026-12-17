@@ -1,12 +1,19 @@
 import { createHash } from "node:crypto";
 
-import { DriverPresencePayloadSchema, PaymentEventPayloadSchema, RIDES_TOPIC, type EventEnvelope } from "@uber-clone/contracts";
+import {
+  DriverPresencePayloadSchema,
+  IdentityUserPayloadSchema,
+  PaymentEventPayloadSchema,
+  RIDES_TOPIC,
+  type EventEnvelope,
+} from "@uber-clone/contracts";
 import { appendOutboxEvent, withTransaction } from "@uber-clone/db";
 import { marketCell } from "@uber-clone/geo";
 import { PermanentEventError } from "@uber-clone/kafka";
 import type pg from "pg";
 
 import { RULES, decideTransition, paymentAllowsStart, type ActorType, type RideCommand, type TransitionDecision } from "../domain/ride.ts";
+import { requestErasure } from "../infrastructure/admin-queries.ts";
 import { PricingUnavailableError, type PricingClient } from "../infrastructure/pricing-client.ts";
 import * as rides from "../infrastructure/ride-repository.ts";
 import type { RideRecord } from "../infrastructure/ride-repository.ts";
@@ -68,13 +75,12 @@ export interface RideServiceDeps {
   pool: pg.Pool;
   pricing: PricingClient;
   /**
-   * Whether a booked ride can reach a driver. Without a dispatcher (before
-   * Faz 5) booking answers 503 dispatch_unavailable, so no card hold is ever
-   * started for a ride nobody can serve (docs/spec/04 session limits). Only an
-   * explicit Sandbox smoke or test profile sets it.
+   * Whether a booked ride can reach a driver. Without a dispatcher booking
+   * answers 503 dispatch_unavailable, so no card hold is ever started for a
+   * ride nobody can serve.
    */
   dispatchAvailable: boolean;
-  /** Offer lifetime (spec 10-15 s). Expiry is durable: the offer sweeper reads expires_at from the database. */
+  /** Offer lifetime. Expiry is durable: the offer sweeper reads expires_at from the database. */
   offerTtlSeconds?: number;
   now?: () => Date;
 }
@@ -495,13 +501,6 @@ export function createRideService(deps: RideServiceDeps) {
     },
 
     /**
-     * Ride side of the payment saga, inside the inbox transaction of
-     * payments.lifecycle.v1. The projection only moves forward (payment
-     * version); an authorization starts the search (RideRequested); a failed
-     * or cancelled payment cancels a ride that has not started. Payment
-     * events never change a started or completed trip.
-     */
-    /**
      * Ride side of fleet.driver.events.v1, inside the inbox transaction. Every
      * event carries the driver's full availability at its aggregate version, so
      * only a newer snapshot is stored. A driver who went offline or lost
@@ -527,6 +526,20 @@ export function createRideService(deps: RideServiceDeps) {
       }
     },
 
+    /** A deleted account (terminal state) leaves an erasure request for that rider's exact locations. */
+    async applyIdentityEvent(client: pg.PoolClient, event: EventEnvelope) {
+      const parsed = IdentityUserPayloadSchema.safeParse(event.payload);
+      if (!parsed.success || parsed.data.userId !== event.aggregateId) throw new PermanentEventError("invalid_payload");
+      if (parsed.data.state === "DELETED") await requestErasure(client, parsed.data.userId);
+    },
+
+    /**
+     * Ride side of the payment saga, inside the inbox transaction of
+     * payments.lifecycle.v1. The projection only moves forward (payment
+     * version); an authorization starts the search (RideRequested); a failed
+     * or cancelled payment cancels a ride that has not started. Payment
+     * events never change a started or completed trip.
+     */
     async applyPaymentEvent(client: pg.PoolClient, event: EventEnvelope) {
       if (event.producer !== "payment-service") throw new PermanentEventError("unexpected_producer");
       const parsed = PaymentEventPayloadSchema.safeParse(event.payload);

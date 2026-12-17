@@ -7,12 +7,15 @@ import {
   SavedCardListSchema,
 } from "@uber-clone/contracts";
 import { HttpError, createServiceApp, parseBody, requireUser, type InternalTokenVerifier } from "@uber-clone/service-kit";
+import type pg from "pg";
 import { z } from "zod";
 
 import type { CardService } from "../application/cards.ts";
-import { PaymentFailure, type PaymentService } from "../application/payments.ts";
+import type { PaymentService } from "../application/payments.ts";
 import type { WebhookIngest } from "../application/webhooks.ts";
 import { WebhookSignatureError } from "../domain/provider.ts";
+import { registerAdminRoutes } from "./admin-routes.ts";
+import { run } from "./failures.ts";
 
 export interface PaymentAppDeps {
   payments: PaymentService;
@@ -20,7 +23,9 @@ export interface PaymentAppDeps {
   /** null while no Stripe webhook secret is configured: the webhook route fails closed with 503. */
   ingestWebhook: WebhookIngest | null;
   verifyInternal: InternalTokenVerifier;
-  /** false while the payments schema is not migrated: /v1 routes answer 503 instead of failing on SQL. */
+  /** Operator routes for the admin service; absent: the routes do not exist. */
+  admin?: { pool: pg.Pool; verifyAdmin: InternalTokenVerifier | null };
+  /** false while the payments schema is not migrated: routes answer 503 instead of failing on SQL. */
   storeReady: () => Promise<boolean>;
   /** Called after a webhook was stored, to process it without waiting for the next poll. */
   onWebhookQueued?: () => void;
@@ -43,23 +48,11 @@ function cardIdOf(params: { paymentMethodId: string }) {
   return params.paymentMethodId;
 }
 
-async function run<T>(work: () => Promise<T>): Promise<T> {
-  try {
-    return await work();
-  } catch (error) {
-    if (error instanceof PaymentFailure && error.code === "provider_unavailable") {
-      throw new HttpError(503, "payment_provider_unavailable", "Payments are temporarily unavailable", { headers: { "retry-after": "30" } });
-    }
-    if (error instanceof PaymentFailure && error.code === "card_not_found") throw new HttpError(404, "card_not_found", "Card not found");
-    throw error;
-  }
-}
-
 export function buildPaymentApp(deps: PaymentAppDeps) {
   const app = createServiceApp({ name: "payment", logLevel: deps.logLevel, readiness: deps.ready });
 
   app.addHook("onRequest", async (request) => {
-    if (request.url.startsWith("/v1/") && !(await deps.storeReady())) {
+    if ((request.url.startsWith("/v1/") || request.url.startsWith("/internal/")) && !(await deps.storeReady())) {
       throw new HttpError(503, "payments_unavailable", "Payments are temporarily unavailable", { headers: { "retry-after": "30" } });
     }
   });
@@ -119,6 +112,8 @@ export function buildPaymentApp(deps: PaymentAppDeps) {
     parseBody(z.strictObject({}), request.body ?? {});
     return SavedCardListSchema.parse(await run(() => deps.cards.setDefault(userId, cardId)));
   });
+
+  if (deps.admin) registerAdminRoutes(app, { ...deps.admin, payments: deps.payments });
 
   // Stripe signs the exact bytes: this scope keeps the body as an unparsed Buffer.
   app.register(async (scope) => {

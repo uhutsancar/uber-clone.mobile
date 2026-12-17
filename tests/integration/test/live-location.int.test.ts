@@ -1,4 +1,4 @@
-// Faz 5A: live location against a real Kafka broker, Redis and PostGIS (test
+// Live location against a real Kafka broker, Redis and PostGIS (test
 // profile). Fleet presence travels driver outbox -> Kafka -> location inbox ->
 // Redis; GPS travels ingestion (broker ack) -> location.gps.v1 -> projection ->
 // Redis GEO + PostgreSQL snapshots. The nearby search is checked against a
@@ -50,7 +50,7 @@ const consumers: (InboxConsumer | StreamConsumer)[] = [];
 let relay: ReturnType<typeof createOutboxRelay>;
 
 before(async () => {
-  db = await createTestDatabase("mkt5a", ["driver", "location"]);
+  db = await createTestDatabase("location", ["driver", "location"]);
   drivers = createDriverService(db.pools.driver);
   await createTopics([
     [FLEET_TOPIC, 6],
@@ -153,9 +153,9 @@ async function onlineDrivers(count: number, category = "STANDARD"): Promise<Test
   const created = await Promise.all(
     Array.from({ length: count }, async () => {
       const userId = randomUUID();
-      const driver = await drivers.register({ userId, category, seats: 4, plateRef: "plate-ref" }, "it-5a");
-      await drivers.changeEligibility(driver.id, "ELIGIBLE", "it-5a");
-      const result = await drivers.setAvailability(userId, true, undefined, "it-5a");
+      const driver = await drivers.register({ userId, category, seats: 4, plateRef: "plate-ref" }, "it-location");
+      await drivers.changeEligibility(driver.id, "ELIGIBLE", "it-location");
+      const result = await drivers.setAvailability(userId, true, undefined, "it-location");
       assert.ok(result.ok && result.driver.sessionId);
       return { userId, driverId: driver.id, sessionId: result.driver.sessionId, generation: result.driver.sessionGeneration };
     }),
@@ -227,7 +227,7 @@ function rideEvent(eventType: string, rideId: string, version: number, driverId?
     aggregateVersion: version,
     occurredAt: new Date().toISOString(),
     producer: "ride-service",
-    correlationId: "it-5a",
+    correlationId: "it-location",
     causationId: null,
     regionId: "global-sandbox",
     payload: { rideId, ...(driverId ? { driverId } : {}) },
@@ -299,8 +299,8 @@ test("out-of-order, duplicate and old-session fixes never move a driver back", a
   assert.equal(await redis.hget(SHARD.driver(first.driverId), "seq"), "10");
 
   // Offline and online again: a new server-issued session (generation + 1).
-  assert.ok((await drivers.setAvailability(first.userId, false, undefined, "it-5a")).ok);
-  const online = await drivers.setAvailability(first.userId, true, undefined, "it-5a");
+  assert.ok((await drivers.setAvailability(first.userId, false, undefined, "it-location")).ok);
+  const online = await drivers.setAvailability(first.userId, true, undefined, "it-location");
   assert.ok(online.ok && online.driver.sessionId);
   await drainFleet();
   const next: TestDriver = { ...first, sessionId: online.driver.sessionId, generation: online.driver.sessionGeneration };
@@ -341,7 +341,7 @@ test("ride holds keep a driver busy across rides whose events arrive out of orde
   assert.ok(await inGeo(first.driverId), "free and fresh: back in the index");
 
   // Off duty for the rest of the file (its later fixes were index-only, without durable snapshots).
-  assert.ok((await drivers.setAvailability(first.userId, false, undefined, "it-5a")).ok);
+  assert.ok((await drivers.setAvailability(first.userId, false, undefined, "it-location")).ok);
   await drainFleet();
   await waitFor("first driver offline", async () => (await redis.hget(SHARD.driver(first.driverId), "online")) === "0");
   assert.equal(await inGeo(first.driverId), false);
@@ -368,7 +368,7 @@ test("nearby search equals a brute-force oracle and PostGIS; unavailable drivers
   assert.equal((await send(stale, {}, -60_000)).accepted, 1, "received a minute ago");
   for (const driver of [...eligible, ...special, comfort!]) await projected(driver.driverId, 1);
 
-  assert.ok((await drivers.setAvailability(offline.userId, false, undefined, "it-5a")).ok);
+  assert.ok((await drivers.setAvailability(offline.userId, false, undefined, "it-location")).ok);
   await drainFleet();
   await waitFor("offline in Redis", async () => (await redis.hget(SHARD.driver(offline.driverId), "online")) === "0");
   await applyRide(rideEvent("DriverReserved", randomUUID(), 2, busy.driverId));
@@ -429,7 +429,7 @@ test("a Redis loss fails closed (503) until the shard is rebuilt from PostgreSQL
 
   await redis.flushdb();
   await assert.rejects(search({ ...CENTER, category: "STANDARD", limit: 10, freshSec: 30 }), LocationIndexNotReadyError);
-  const token = signGateway({ audience: "marketplace", scope: "user", clerkSubject: "user_it", userId: randomUUID(), requestId: "it-5a" });
+  const token = signGateway({ audience: "marketplace", scope: "user", clerkSubject: "user_it", userId: randomUUID(), requestId: "it-location" });
   const closed = await call(marketplaceUrl, `/v1/nearby-drivers?lat=${CENTER.lat}&lon=${CENTER.lon}`, { headers: { [INTERNAL_TOKEN_HEADER]: token } });
   assert.equal(closed.status, 503);
   assert.equal(closed.body.code, "location_index_rebuilding");

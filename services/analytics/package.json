@@ -2,7 +2,7 @@
   "name": "@uber-clone/analytics",
   "version": "0.1.0",
   "private": true,
-  "description": "Analytics worker (Faz 6A): Kafka ride/fleet/GPS events -> event-time H3 supply/demand windows and bounded surge multipliers in Redis. Linux containers only.",
+  "description": "Analytics worker: Kafka ride/fleet/GPS events -> event-time H3 supply/demand windows and bounded surge multipliers in Redis. Linux containers only.",
   "type": "module",
   "main": "src/main.ts",
   "engines": {

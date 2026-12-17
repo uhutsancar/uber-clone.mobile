@@ -56,14 +56,14 @@ export interface InboxConsumerOptions {
 type Parsed = { ok: true; event: EventEnvelope } | { ok: false; reason: string };
 
 /**
- * Transactional inbox (docs/spec/03 §9.4): validate, then in one local
- * transaction record (consumer, eventId) in processed_events and apply the
- * event; commit the Kafka offset only after that commit. A duplicate delivery
- * commits nothing new. A malformed or unknown event goes to `<topic>.dlq` with
- * its reason and source position, and the source offset is committed only
- * after the DLQ ack. Transient failures retry the same message with backoff,
- * so a partition never skips ahead (no reordering through a retry topic).
- * Delivery is at least once; effects are applied once per consumer.
+ * Transactional inbox: validate, then in one local transaction record
+ * (consumer, eventId) in processed_events and apply the event; commit the Kafka
+ * offset only after that commit. A duplicate delivery commits nothing new. A
+ * malformed or unknown event goes to `<topic>.dlq` with its reason and source
+ * position, and the source offset is committed only after the DLQ ack.
+ * Transient failures retry the same message with backoff, so a partition never
+ * skips ahead (no reordering through a retry topic). Delivery is at least once;
+ * effects are applied once per consumer.
  */
 export function createInboxConsumer(options: InboxConsumerOptions) {
   if (!OUTBOX_SCHEMAS.has(options.schema)) throw new Error(`Schema ${options.schema} has no inbox`);

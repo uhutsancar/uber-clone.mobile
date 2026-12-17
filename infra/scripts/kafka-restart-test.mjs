@@ -1,4 +1,4 @@
-// `npm run test:kafka-restart`: real broker restart test (docs/spec/03 §9 / 3C).
+// `npm run test:kafka-restart`: real broker restart test.
 // Runs tests/integration/restart in the services-test container and restarts
 // the disposable test broker when the test prints READY_FOR_BROKER_RESTART.
 // Only test-profile containers are touched; they are removed at the end.

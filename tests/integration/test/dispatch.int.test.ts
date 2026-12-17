@@ -1,4 +1,4 @@
-// Faz 5B: matching and atomic reservation against a disposable PostGIS, Redis
+// Matching and atomic reservation against a disposable PostGIS, Redis
 // and Kafka (test profile). The ride service is the only writer of offers and
 // assignments; these tests race its commands (reserve, accept, decline,
 // expiry, cancel) and run the dispatch worker end to end: RideRequested over
@@ -76,7 +76,7 @@ const silent = { info() {}, warn() {}, error() {}, fatal() {}, debug() {}, trace
 const quietLog = silent as unknown as FastifyBaseLogger;
 
 before(async () => {
-  db = await createTestDatabase("dsp5b", ["ride", "pricing", "location", "dispatch"]);
+  db = await createTestDatabase("dispatch", ["ride", "pricing", "location", "dispatch"]);
   await createTopics([
     [RIDES_TOPIC, 3],
     [`${RIDES_TOPIC}.dlq`, 3],
@@ -153,7 +153,7 @@ after(async () => {
 
 // --- fixtures ---
 
-/** A ride row as the ride service books it (the quote and the card hold are Faz 3/4 and tested there). */
+/** A ride row as the ride service books it (the quote and the card hold have their own suites). */
 async function insertRide(state: "AWAITING_PAYMENT" | "SEARCHING", pickup = PICKUP): Promise<string> {
   const searching = state === "SEARCHING";
   const { rows } = await db.admin.query<{ id: string }>(
@@ -180,7 +180,7 @@ async function authorize(rideId: string) {
     aggregateVersion: 1,
     occurredAt: new Date().toISOString(),
     producer: "payment-service",
-    correlationId: "it-5b",
+    correlationId: "it-dispatch",
     causationId: null,
     regionId: null,
     payload: {
@@ -203,7 +203,7 @@ interface LiveDriver {
   sequence: number;
 }
 
-/** Online, eligible drivers in the location projection (as fleet events put them there; that path is tested in 5A). */
+/** Online, eligible drivers in the location projection (as fleet events put them there). */
 async function liveDrivers(positions: { lat: number; lon: number }[]): Promise<LiveDriver[]> {
   const created = positions.map((at) => ({ driverId: randomUUID(), sessionId: randomUUID(), at, sequence: 0 }));
   const presence = createFleetPresenceHandler({ index });
@@ -218,7 +218,7 @@ async function liveDrivers(positions: { lat: number; lon: number }[]): Promise<L
         aggregateVersion: 3,
         occurredAt: new Date().toISOString(),
         producer: "driver-service",
-        correlationId: "it-5b",
+        correlationId: "it-dispatch",
         causationId: null,
         regionId: null,
         payload: { driverId: driver.driverId, eligibility: "ELIGIBLE", online: true, sessionId: driver.sessionId, sessionGeneration: 1, category: "STANDARD", seats: 4 },
@@ -378,7 +378,7 @@ function requested(rideId: string, version = 1): EventEnvelope {
     aggregateVersion: version,
     occurredAt: new Date().toISOString(),
     producer: "ride-service",
-    correlationId: "it-5b",
+    correlationId: "it-dispatch",
     causationId: null,
     regionId: "global-sandbox",
     payload: { rideId, state: "SEARCHING", category: "STANDARD", regionId: "global-sandbox" },
@@ -395,7 +395,7 @@ const fleetEvent = (driverId: string, version: number, eligibility: "ELIGIBLE" |
   aggregateVersion: version,
   occurredAt: new Date().toISOString(),
   producer: "driver-service",
-  correlationId: "it-5b-fleet",
+  correlationId: "it-dispatch-fleet",
   causationId: null,
   regionId: null,
   payload: { driverId, eligibility, online, sessionId: online ? randomUUID() : null, sessionGeneration: 1, category: "STANDARD", seats: 4 },

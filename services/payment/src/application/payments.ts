@@ -17,6 +17,7 @@ export type PaymentFailureCode =
   | "not_refundable"
   | "currency_mismatch"
   | "exceeds_captured"
+  | "refund_id_reused"
   | "card_not_found";
 
 export class PaymentFailure extends Error {
@@ -165,20 +166,26 @@ export function createPaymentService(deps: { pool: pg.Pool; provider: PaymentPro
     /**
      * Operator refund of a captured payment (TX1): the refund row and its
      * REFUND operation with a stable key and the exact provider request.
-     * Live refunds never exceed the captured amount.
+     * Live refunds never exceed the captured amount. A repeated `refundId`
+     * returns the refund it already created.
      */
-    async requestRefund(input: { paymentId: string; amountMinor: number; currency: string; reason: string; requestedBy: string }) {
+    async requestRefund(input: { refundId?: string; paymentId: string; amountMinor: number; currency: string; reason: string; requestedBy: string }) {
       if (!isSupportedCurrency(input.currency)) throw new PaymentFailure("currency_mismatch");
       return withTransaction(pool, async (client) => {
         const payment = await repo.findPayment(client, input.paymentId, true);
         if (!payment) throw new PaymentFailure("payment_not_found");
-        if (!payment.providerIntentId || !REFUNDABLE_STATES.has(payment.state)) throw new PaymentFailure("not_refundable");
         if (payment.currency !== input.currency) throw new PaymentFailure("currency_mismatch");
-        const live = (await repo.refundsOf(client, payment.id))
-          .filter((refund) => refund.state !== "FAILED")
-          .reduce((sum, refund) => sum + refund.amountMinor, 0);
+        const refunds = await repo.refundsOf(client, payment.id);
+        const repeated = refunds.find((refund) => refund.id === input.refundId);
+        if (repeated) {
+          if (repeated.amountMinor !== input.amountMinor) throw new PaymentFailure("refund_id_reused");
+          return repeated;
+        }
+        if (!payment.providerIntentId || !REFUNDABLE_STATES.has(payment.state)) throw new PaymentFailure("not_refundable");
+        const live = refunds.filter((refund) => refund.state !== "FAILED").reduce((sum, refund) => sum + refund.amountMinor, 0);
         if (live + input.amountMinor > payment.capturedMinor) throw new PaymentFailure("exceeds_captured");
         const refund = await repo.insertRefund(client, {
+          id: input.refundId,
           paymentId: payment.id,
           amountMinor: input.amountMinor,
           currency: payment.currency,

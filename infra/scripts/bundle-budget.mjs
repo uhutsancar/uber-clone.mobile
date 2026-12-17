@@ -1,5 +1,5 @@
 // `npm run mobile:bundle-budget` after `npm run mobile:export`: fails when a Hermes bundle of the
-// passenger app grows past the budget. Faz 6 baseline (2026-12-12): android 6,966,696 B,
+// passenger app grows past the budget. Baseline (2026-12-12): android 6,966,696 B,
 // ios 6,964,520 B. The budget keeps ~5 % headroom; raising it is a reviewed decision.
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";

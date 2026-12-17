@@ -1,9 +1,17 @@
 import { z } from "zod";
 
-import { AmountMinorSchema, CurrencySchema, DriverEligibilitySchema, PaymentStateSchema, RideCategorySchema, RideStateSchema } from "./v1.ts";
+import {
+  AmountMinorSchema,
+  CurrencySchema,
+  DriverEligibilitySchema,
+  PaymentStateSchema,
+  RideCategorySchema,
+  RideStateSchema,
+  UserStateSchema,
+} from "./v1.ts";
 
 /*
- * Faz 5 marketplace contracts: driver GPS ingestion, nearby markers, offers,
+ * Marketplace contracts: driver GPS ingestion, nearby markers, offers,
  * the driver's trip commands and the realtime (socket) events. Shared by the
  * services and both mobile apps, so no server-only dependency here.
  */
@@ -12,6 +20,9 @@ export const FLEET_TOPIC = "fleet.driver.events.v1";
 export const IDENTITY_TOPIC = "identity.user.events.v1";
 /** High-volume GPS telemetry (not an outbox domain event): key = driverId, 12 partitions. */
 export const LOCATION_GPS_TOPIC = "location.gps.v1";
+
+/** UserSynced and UserDisabled on identity.user.events.v1: no e-mail or name goes on the bus. */
+export const IdentityUserPayloadSchema = z.object({ userId: z.uuid(), state: UserStateSchema });
 
 export const FLEET_EVENT_TYPES = ["DriverEligibilityChanged", "DriverOnlineChanged"] as const;
 

@@ -5,9 +5,9 @@ import type pg from "pg";
 import { DbConfigError } from "./config.ts";
 
 /**
- * Per-service login users (docs/audit.md §6): each service connects with its own
- * LOGIN role that is a member of exactly one NOLOGIN domain role from migration
- * 0001, so it can reach only its own schema. The superuser URL never goes to a
+ * Per-service login users: each service connects with its own LOGIN role that is
+ * a member of exactly one NOLOGIN domain role created by the migrations, so it
+ * can reach only its own schema. The superuser URL never goes to a
  * service. The URL the service will use is the single source of the login name
  * and password.
  */
@@ -20,6 +20,7 @@ export const SERVICE_LOGINS = {
   // The marketplace deploy unit holds two logins: one per domain it contains.
   location: { envName: "LOCATION_DATABASE_URL", domainRole: "uber_location_rw" },
   dispatch: { envName: "DISPATCH_DATABASE_URL", domainRole: "uber_dispatch_rw" },
+  admin: { envName: "ADMIN_DATABASE_URL", domainRole: "uber_admin_rw" },
 } as const;
 
 export type ServiceName = keyof typeof SERVICE_LOGINS;

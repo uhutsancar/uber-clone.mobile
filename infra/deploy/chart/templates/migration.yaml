@@ -1,0 +1,46 @@
+{{- if .Values.migration.enabled }}
+{{- $context := dict "root" $ "name" "migration" }}
+# Applies pending migrations before new pods start. Migrations only add to the schema, so the
+# running version keeps working meanwhile; `helm rollback` never reverts the database.
+# The Secret <release>-migration holds DATABASE_URL of the schema owner.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-migration
+  labels: {{- include "uber.labels" $context | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  template:
+    metadata:
+      labels: {{- include "uber.labels" $context | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext: {{- include "uber.podSecurity" $ | nindent 8 }}
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: migration
+          image: {{ include "uber.image" $context }}
+          args: [migrate]
+          securityContext: {{- include "uber.containerSecurity" $ | nindent 12 }}
+          env:
+            - { name: DATABASE_URL_FILE, value: /run/secrets/DATABASE_URL }
+            {{- include "uber.postgresEnv" $ | nindent 12 }}
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: "1", memory: 256Mi }
+          volumeMounts:
+            - { name: secrets, mountPath: /run/secrets, readOnly: true }
+            - { name: postgres-ca, mountPath: /etc/postgres-ca, readOnly: true }
+      volumes:
+        - name: secrets
+          secret: { secretName: {{ .Release.Name }}-migration, defaultMode: 0440 }
+        - name: postgres-ca
+          configMap: { name: {{ required "postgres.caConfigMap is required" .Values.postgres.caConfigMap }} }
+{{- end }}

@@ -1,10 +1,10 @@
+import { IDENTITY_TOPIC } from "@uber-clone/contracts";
 import { appendOutboxEvent, withTransaction } from "@uber-clone/db";
 import type pg from "pg";
 
 import { userEvent, type ProfileChange, type User } from "../domain/user.ts";
 import * as users from "../infrastructure/user-repository.ts";
 
-const TOPIC = "identity.user.events.v1";
 const PRODUCER = "identity-service";
 
 export type WebhookOutcome = "applied" | "stale" | "ignored" | "duplicate";
@@ -17,7 +17,7 @@ async function emit(client: pg.ClientBase, user: User, correlationId: string, ca
     aggregateType: "user",
     aggregateId: user.id,
     aggregateVersion: user.version,
-    topic: TOPIC,
+    topic: IDENTITY_TOPIC,
     partitionKey: user.id,
     producer: PRODUCER,
     correlationId,

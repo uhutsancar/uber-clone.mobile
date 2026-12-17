@@ -18,11 +18,10 @@ function windowEventId(parts: string): string {
 }
 
 /**
- * H3 supply/demand per region + cell + category + one-minute window
- * (docs/spec/05a §5.4): supply = matchable drivers at the window's end (the
- * shard's supply hash), demand = dispatched ride requests in the window. One
- * replica publishes each window (SET NX); the consumers (analytics, surge)
- * dedupe by event id.
+ * H3 supply/demand per region + cell + category + one-minute window: supply =
+ * matchable drivers at the window's end (the shard's supply hash), demand =
+ * dispatched ride requests in the window. One replica publishes each window
+ * (SET NX); the consumers (analytics, surge) dedupe by event id.
  */
 export function createZoneWindowPublisher(deps: { redis: Redis; producer: () => Promise<Producer>; regions: () => string[]; now?: () => number }) {
   const now = deps.now ?? Date.now;

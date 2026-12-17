@@ -1,10 +1,10 @@
 import { ROOT_CONTEXT, SpanKind, SpanStatusCode, context, metrics, propagation, trace, type Context, type Link } from "@opentelemetry/api";
 
 /*
- * W3C trace context over Kafka headers (docs/spec/06 §15): producers inject
- * `traceparent`, consumers continue the trace (inbox: one span per event,
- * child of the producer) or link to it (stream batches: one span, links to
- * up to MAX_LINKS messages). No-ops when no OpenTelemetry SDK is registered.
+ * W3C trace context over Kafka headers: producers inject `traceparent`,
+ * consumers continue the trace (inbox: one span per event, child of the
+ * producer) or link to it (stream batches: one span, links to up to MAX_LINKS
+ * messages). No-ops when no OpenTelemetry SDK is registered.
  */
 const tracer = trace.getTracer("@uber-clone/kafka");
 const meter = metrics.getMeter("@uber-clone/kafka");

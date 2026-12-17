@@ -15,7 +15,7 @@ import {
 
 const ride = (state: RideState, version = 3) => ({ state, version });
 
-test("the happy path follows the spec state machine", () => {
+test("the happy path runs through every state in order", () => {
   const path: [RideCommand, "SYSTEM" | "DRIVER", RideState][] = [
     ["PAYMENT_AUTHORIZED", "SYSTEM", "SEARCHING"],
     ["RESERVE", "SYSTEM", "OFFERED"],

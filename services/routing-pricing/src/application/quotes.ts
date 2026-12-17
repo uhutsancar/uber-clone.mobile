@@ -24,7 +24,7 @@ export class QuoteError extends Error {
 
 const coordinate = (value: number) => value.toFixed(6);
 
-/** Hash of the priced trip (spec: pickup/dropoff hash), not the raw coordinates. */
+/** Hash of the priced trip: the event and the stored quote never need the raw coordinates to name it. */
 function routeHash(request: QuoteRequest) {
   const { pickup, dropoff } = request;
   return createHash("sha256")

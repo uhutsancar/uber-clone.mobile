@@ -1,0 +1,184 @@
+{{- $values := .Values }}
+{{- range $name, $service := .Values.services }}
+{{- $context := dict "root" $ "name" $name }}
+{{- $fullname := printf "%s-%s" $.Release.Name $name }}
+{{- $postgres := has "postgres" $service.uses }}
+{{- if $postgres }}
+{{- $connections := mul (add $service.replicas.max 1) $service.poolMax }}
+{{- if gt $connections (int64 $values.postgres.loginConnectionLimit) }}
+{{- fail (printf "%s: %d connections at full scale exceed postgres.loginConnectionLimit" $name $connections) }}
+{{- end }}
+{{- end }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $fullname }}
+  labels: {{- include "uber.labels" $context | nindent 4 }}
+  {{- with index $values.serviceAccountAnnotations $name }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}
+  labels: {{- include "uber.labels" $context | nindent 4 }}
+spec:
+  selector: {{- include "uber.selector" $context | nindent 4 }}
+  ports:
+    - { name: http, port: {{ $service.port }}, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}
+  labels: {{- include "uber.labels" $context | nindent 4 }}
+spec:
+  # The autoscaler owns the replica count.
+  revisionHistoryLimit: 5
+  strategy:
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  selector:
+    matchLabels: {{- include "uber.selector" $context | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "uber.labels" $context | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $fullname }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 35
+      securityContext: {{- include "uber.podSecurity" $ | nindent 8 }}
+      {{- with $values.image.pullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      topologySpreadConstraints:
+        {{- range $key := list "topology.kubernetes.io/zone" "kubernetes.io/hostname" }}
+        - maxSkew: 1
+          topologyKey: {{ $key }}
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {{- include "uber.selector" $context | nindent 14 }}
+        {{- end }}
+      containers:
+        - name: {{ $name }}
+          image: {{ include "uber.image" $context }}
+          securityContext: {{- include "uber.containerSecurity" $ | nindent 12 }}
+          ports:
+            - { name: http, containerPort: {{ $service.port }} }
+          env:
+            - { name: PORT, value: {{ $service.port | quote }} }
+            {{- range $service.secrets }}
+            - { name: {{ . }}_FILE, value: /run/secrets/{{ . }} }
+            {{- end }}
+            {{- range $service.calls }}
+            - { name: {{ . | upper | replace "-" "_" }}_URL, value: "http://{{ $.Release.Name }}-{{ . }}:{{ (index $values.services .).port }}" }
+            {{- end }}
+            {{- if $postgres }}
+            {{- include "uber.postgresEnv" $ | nindent 12 }}
+            - { name: DB_POOL_MAX, value: {{ $service.poolMax | quote }} }
+            {{- end }}
+            {{- if has "kafka" $service.uses }}
+            - { name: KAFKA_BROKERS, value: {{ required "kafka.brokers is required" $values.kafka.brokers | quote }} }
+            - { name: KAFKA_TLS, value: {{ $values.kafka.tls | quote }} }
+            {{- with $values.kafka.saslUsername }}
+            - { name: KAFKA_SASL_USERNAME, value: {{ . | quote }} }
+            - { name: KAFKA_SASL_MECHANISM, value: {{ $values.kafka.saslMechanism }} }
+            - { name: KAFKA_SASL_PASSWORD_FILE, value: /run/secrets/KAFKA_SASL_PASSWORD }
+            {{- end }}
+            {{- end }}
+            {{- if has "redis" $service.uses }}
+            - { name: REDIS_HOST, value: {{ required "redis.host is required" $values.redis.host | quote }} }
+            - { name: REDIS_PORT, value: {{ $values.redis.port | quote }} }
+            - { name: REDIS_USERNAME, value: {{ $values.redis.username | quote }} }
+            - { name: REDIS_TLS, value: {{ $values.redis.tls | quote }} }
+            {{- end }}
+            {{- if has "clerk" $service.uses }}
+            - { name: CLERK_ISSUER, value: {{ required "clerk.issuer is required" $values.clerk.issuer | quote }} }
+            - { name: CLERK_AUTHORIZED_PARTIES, value: {{ $values.clerk.authorizedParties | quote }} }
+            {{- end }}
+            {{- if eq $name "api-gateway" }}
+            - { name: TRUSTED_PROXIES, value: {{ $values.ingress.trustedProxies | quote }} }
+            {{- end }}
+            - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ $values.telemetry.endpoint | quote }} }
+            - { name: OTEL_SERVICE_NAME, value: {{ $name }} }
+            - { name: OTEL_TRACES_SAMPLER_ARG, value: {{ $values.telemetry.traceRatio | quote }} }
+            - { name: OTEL_SEMCONV_STABILITY_OPT_IN, value: http }
+            - { name: SERVICE_VERSION, value: {{ $values.image.tag | quote }} }
+            - { name: DEPLOYMENT_ENVIRONMENT, value: {{ $values.environment | quote }} }
+            - { name: REGION, value: {{ $values.region | quote }} }
+            {{- range $key, $value := $service.env }}
+            - { name: {{ $key }}, value: {{ $value | quote }} }
+            {{- end }}
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 5
+          lifecycle:
+            # Endpoints are removed while the pod still answers; then SIGTERM drains it.
+            preStop:
+              sleep: { seconds: 8 }
+          resources:
+            requests: { cpu: {{ $values.resources.cpuRequest }}, memory: {{ $service.memory | default $values.resources.memory }} }
+            limits: { cpu: {{ $values.resources.cpuLimit | quote }}, memory: {{ $service.memory | default $values.resources.memory }} }
+          volumeMounts:
+            - { name: secrets, mountPath: /run/secrets, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+            {{- if $postgres }}
+            - { name: postgres-ca, mountPath: /etc/postgres-ca, readOnly: true }
+            {{- end }}
+      volumes:
+        - name: secrets
+          secret: { secretName: {{ $fullname }}, defaultMode: 0440 }
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }
+        {{- if $postgres }}
+        - name: postgres-ca
+          configMap: { name: {{ required "postgres.caConfigMap is required" $values.postgres.caConfigMap }} }
+        {{- end }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $fullname }}
+  labels: {{- include "uber.labels" $context | nindent 4 }}
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: {{ $fullname }} }
+  minReplicas: {{ $service.replicas.min }}
+  maxReplicas: {{ $service.replicas.max }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: {{ $service.cpuTarget | default 70 }} }
+    {{- with $service.metrics }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: {{ $service.scaleDownSeconds | default 300 }}
+      policies:
+        - { type: Pods, value: 1, periodSeconds: 60 }
+{{- if gt (int $service.replicas.min) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $fullname }}
+  labels: {{- include "uber.labels" $context | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {{- include "uber.selector" $context | nindent 6 }}
+{{- end }}
+{{- end }}

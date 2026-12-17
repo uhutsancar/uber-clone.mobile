@@ -33,7 +33,7 @@ const MAX_PLAUSIBLE_SPEED_MPS = 90;
 
 export type PointVerdict = { ok: true } | { ok: false; reason: GpsRejectionReason };
 
-/** Per-fix validation (docs/spec/05a §5.1); 0 is a valid coordinate, NaN and Infinity are not. */
+/** Per-fix validation; 0 is a valid coordinate, NaN and Infinity are not. */
 export function checkPoint(point: GpsPoint, nowMs: number, config: MarketplaceConfig["gps"]): PointVerdict {
   const { latitude, longitude, accuracyM } = point;
   if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {

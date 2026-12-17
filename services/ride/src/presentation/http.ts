@@ -20,15 +20,17 @@ import {
   createServiceApp,
   parseBody,
   requireDriver,
-  requireInternalAuth,
+  requireServiceAuth,
   requireUser,
   type InternalTokenVerifier,
 } from "@uber-clone/service-kit";
 import type { FastifyRequest } from "fastify";
+import type pg from "pg";
 import { z } from "zod";
 
 import { RideFailure, type RideFailureCode, type RideService } from "../application/rides.ts";
 import type { RideRecord } from "../infrastructure/ride-repository.ts";
+import { registerAdminRoutes } from "./admin-routes.ts";
 
 export interface RideAppDeps {
   rides: RideService;
@@ -37,6 +39,8 @@ export interface RideAppDeps {
   verifyDispatch?: InternalTokenVerifier | null;
   /** Realtime gateway service tokens (ride room checks); null: 401. */
   verifyRealtime?: InternalTokenVerifier | null;
+  /** Read-only views for the admin service; absent: the routes do not exist. */
+  admin?: { pool: pg.Pool; verifyAdmin: InternalTokenVerifier | null };
   /** false while the rides schema is not migrated: public routes answer 503 instead of failing on SQL. */
   storeReady: () => Promise<boolean>;
   ready?: () => Promise<void>;
@@ -83,8 +87,6 @@ const toDriverRide = (ride: RideRecord) =>
     updatedAt: ride.updatedAt.toISOString(),
     completedAt: ride.completedAt?.toISOString() ?? null,
   });
-
-const NO_CREDENTIALS = () => new HttpError(401, "unauthenticated", "Missing or invalid service credentials");
 
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9_-]{8,128}$/;
 const isUuid = (value: string) => z.uuid().safeParse(value).success;
@@ -245,13 +247,8 @@ export function buildRideApp(deps: RideAppDeps) {
 
   // --- Internal: dispatch (marketplace) and realtime room checks ---
 
-  async function requireService(request: FastifyRequest, verify: InternalTokenVerifier | null | undefined, scope: "rides:dispatch" | "rides:participant") {
-    if (!verify) throw NO_CREDENTIALS();
-    return requireInternalAuth(request, verify, scope);
-  }
-
   app.get<{ Params: { rideId: string } }>("/internal/v1/rides/:rideId/dispatch-context", async (request) => {
-    await requireService(request, deps.verifyDispatch, "rides:dispatch");
+    await requireServiceAuth(request, deps.verifyDispatch, "rides:dispatch");
     const ride = isUuid(request.params.rideId) ? await deps.rides.dispatchContext(request.params.rideId) : null;
     if (!ride) throw new HttpError(404, "ride_not_found", "Ride not found");
     return DispatchContextSchema.parse({
@@ -266,7 +263,7 @@ export function buildRideApp(deps: RideAppDeps) {
   });
 
   app.post<{ Params: { rideId: string } }>("/internal/v1/rides/:rideId/reserve", async (request, reply) => {
-    await requireService(request, deps.verifyDispatch, "rides:dispatch");
+    await requireServiceAuth(request, deps.verifyDispatch, "rides:dispatch");
     if (!isUuid(request.params.rideId)) throw new HttpError(404, "ride_not_found", "Ride not found");
     const command = parseBody(ReserveCommandSchema, request.body ?? {});
     const estimate = { pickupEtaSec: command.pickupEtaSec, pickupDistanceM: command.pickupDistanceM };
@@ -282,7 +279,7 @@ export function buildRideApp(deps: RideAppDeps) {
   });
 
   app.post<{ Params: { rideId: string } }>("/internal/v1/rides/:rideId/no-driver", async (request) => {
-    await requireService(request, deps.verifyDispatch, "rides:dispatch");
+    await requireServiceAuth(request, deps.verifyDispatch, "rides:dispatch");
     if (!isUuid(request.params.rideId)) throw new HttpError(404, "ride_not_found", "Ride not found");
     const { reason } = parseBody(SearchExhaustedCommandSchema, request.body ?? {});
     const ride = await run(() => deps.rides.exhaustSearch(request.params.rideId, reason, request.id));
@@ -291,7 +288,7 @@ export function buildRideApp(deps: RideAppDeps) {
 
   app.get<{ Params: { rideId: string } }>("/internal/v1/rides/:rideId/participant", async (request) => {
     // The socket's user and driver ids travel in the realtime service's signed token, not in the URL.
-    const claims = await requireService(request, deps.verifyRealtime, "rides:participant");
+    const claims = await requireServiceAuth(request, deps.verifyRealtime, "rides:participant");
     const view = isUuid(request.params.rideId) ? await deps.rides.participant(request.params.rideId, claims.userId, claims.driverId) : null;
     if (!view) throw new HttpError(404, "ride_not_found", "Ride not found");
     return ParticipantViewSchema.parse({
@@ -304,5 +301,6 @@ export function buildRideApp(deps: RideAppDeps) {
     });
   });
 
+  if (deps.admin) registerAdminRoutes(app, deps.admin);
   return app;
 }

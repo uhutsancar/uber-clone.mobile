@@ -29,12 +29,12 @@ interface Rule {
 }
 
 /**
- * The ride state machine of docs/spec/03 §6.4. Payment state is separate and
- * never moves a ride backwards. IN_PROGRESS cannot be cancelled by the normal
- * cancel command: stopping a started trip is a separate audited operation.
- * Booking emits RideCreated (AWAITING_PAYMENT); the authorized payment emits
- * RideRequested, the dispatch trigger (docs/spec/04 §8.1). A failed or
- * cancelled payment cancels the ride through CANCEL (actor SYSTEM).
+ * The ride state machine. Payment state is separate and never moves a ride
+ * backwards. IN_PROGRESS cannot be cancelled by the normal cancel command:
+ * stopping a started trip is a separate audited operation. Booking emits
+ * RideCreated (AWAITING_PAYMENT); the authorized payment emits RideRequested,
+ * the dispatch trigger. A failed or cancelled payment cancels the ride through
+ * CANCEL (actor SYSTEM).
  */
 export const RULES: Readonly<Record<RideCommand, Rule>> = {
   PAYMENT_AUTHORIZED: { from: ["AWAITING_PAYMENT"], to: "SEARCHING", actors: ["SYSTEM"], event: "RideRequested", repeatable: true },

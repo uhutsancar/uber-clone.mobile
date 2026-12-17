@@ -17,6 +17,10 @@
 !packages/service-kit/tsconfig.json
 !packages/service-kit/src/
 !packages/service-kit/test/
+!packages/clerk-auth/package.json
+!packages/clerk-auth/tsconfig.json
+!packages/clerk-auth/src/
+!packages/clerk-auth/test/
 !packages/kafka/package.json
 !packages/kafka/tsconfig.json
 !packages/kafka/src/

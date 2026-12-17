@@ -16,10 +16,10 @@ const BASE = (source: SurgeSource): SurgeReading => ({ multiplierMilli: 1000, ve
 const HARD_CAP_MILLI = 3_000;
 
 /**
- * Reads the analytics worker's multiplier for the pickup cell (docs/spec/06
- * §7.3). Stale aggregates, a missing worker or a slow/down Redis give the base
- * policy (x1.0), never a failed quote and never an invented surge. A quote is
- * priced once: later multipliers never change it.
+ * Reads the analytics worker's multiplier for the pickup cell. Stale
+ * aggregates, a missing worker or a slow/down Redis give the base policy
+ * (x1.0), never a failed quote and never an invented surge. A quote is priced
+ * once: later multipliers never change it.
  */
 export function createSurgeReader(deps: { redis: Redis | null; now?: () => number }) {
   const now = deps.now ?? Date.now;

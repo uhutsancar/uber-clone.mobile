@@ -12,7 +12,7 @@ import {
   type InternalTokenVerifier,
 } from "./internal-token.ts";
 
-/** An expected failure, sent as the JSON error body of docs/spec/03 §10.1. */
+/** An expected failure, sent as the JSON error body every service shares. */
 export class HttpError extends Error {
   override name = "HttpError";
   readonly status: number;
@@ -49,7 +49,16 @@ export interface ServiceAppOptions {
   bodyLimit?: number;
   /** GET /readyz answers 503 while this throws. */
   readiness?: () => Promise<void>;
+  /** Comma-separated IPs/CIDRs of the load balancers in front; only behind them is request.ip read from x-forwarded-for. */
+  trustedProxies?: string;
 }
+
+/** API responses are never rendered; a page (the admin panel) replaces the policy on its own routes. */
+const SECURITY_HEADERS = {
+  "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+  "referrer-policy": "no-referrer",
+  "x-content-type-options": "nosniff",
+};
 
 /**
  * Fastify with the shared defaults: bounded body and timeouts, request id
@@ -65,6 +74,7 @@ export function createServiceApp(options: ServiceAppOptions): FastifyInstance {
     requestTimeout: 15_000,
     keepAliveTimeout: 5_000,
     return503OnClosing: true,
+    trustProxy: options.trustedProxies || false,
     requestIdHeader: false,
     genReqId: (req) => {
       const header = req.headers["x-request-id"];
@@ -80,6 +90,9 @@ export function createServiceApp(options: ServiceAppOptions): FastifyInstance {
 
   app.addHook("onSend", async (request, reply) => {
     reply.header("x-request-id", request.id);
+    for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
+      if (!reply.hasHeader(name)) reply.header(name, value);
+    }
   });
 
   app.setNotFoundHandler((request, reply) =>
@@ -145,6 +158,15 @@ export async function requireInternalAuth(
     throw new HttpError(401, "unauthenticated", "Missing or invalid service credentials");
   }
   return claims;
+}
+
+/** A call from another service, which signs with its own key; without that key configured here it is 401. */
+export async function requireServiceAuth(
+  request: FastifyRequest,
+  verify: InternalTokenVerifier | null | undefined,
+  scope: InternalScope,
+): Promise<InternalClaims> {
+  return requireInternalAuth(request, verify ?? (async () => null), scope);
 }
 
 /** A user call: the token must carry the local user id resolved by the gateway. */

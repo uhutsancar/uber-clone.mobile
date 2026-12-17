@@ -1,0 +1,7 @@
+apiVersion: v2
+name: uber-clone
+description: The backend services of the platform. PostgreSQL, Kafka and Redis are external.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.30.0-0"

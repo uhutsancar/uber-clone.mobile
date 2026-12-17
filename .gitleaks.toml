@@ -1,0 +1,8 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Placeholder Stripe keys in tests"
+condition = "AND"
+paths = ['''(services/payment/test|tests/integration)/''']
+regexes = ['''^(sk|rk|pk)_(test|live)_(abc1|unit|integration|invalid)''']

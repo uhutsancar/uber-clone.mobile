@@ -39,7 +39,6 @@ export const googleOAuth = async (startOAuthFlow: any) => {
     });
 
     if (createdSessionId && setActive) {
-      // New users are projected from Clerk's signed webhook (Faz 3 identity).
       await setActive({ session: createdSessionId });
 
       return {

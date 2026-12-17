@@ -1,8 +1,7 @@
-import { UserStateSchema, type EventEnvelope } from "@uber-clone/contracts";
+import { FLEET_TOPIC, IdentityUserPayloadSchema, type EventEnvelope } from "@uber-clone/contracts";
 import { appendOutboxEvent, withTransaction } from "@uber-clone/db";
 import { PermanentEventError } from "@uber-clone/kafka";
 import type pg from "pg";
-import { z } from "zod";
 
 import {
   decideAvailability,
@@ -15,15 +14,15 @@ import {
 } from "../domain/driver.ts";
 import * as drivers from "../infrastructure/driver-repository.ts";
 
-const TOPIC = "fleet.driver.events.v1";
 const PRODUCER = "driver-service";
-
-/** Payload of UserSynced / UserDisabled (identity.user.events.v1, schema version 1). */
-const IdentityUserPayload = z.object({ userId: z.uuid(), state: UserStateSchema });
 
 export type AvailabilityResult =
   | { ok: true; driver: Driver }
   | { ok: false; reason: AvailabilityRejection | "not_a_driver" };
+
+export class DriverVersionConflictError extends Error {
+  override name = "DriverVersionConflictError";
+}
 
 function event(
   driver: Driver,
@@ -39,7 +38,7 @@ function event(
     aggregateType: "driver",
     aggregateId: driver.id,
     aggregateVersion: driver.version,
-    topic: TOPIC,
+    topic: FLEET_TOPIC,
     partitionKey: driver.id,
     producer: PRODUCER,
     correlationId,
@@ -98,10 +97,11 @@ export function createDriverService(pool: pg.Pool) {
     },
 
     /** Operator command. Losing eligibility also takes the driver offline, as a second event of the same version. */
-    async changeEligibility(driverId: string, eligibility: Eligibility, correlationId: string): Promise<Driver | null> {
+    async changeEligibility(driverId: string, eligibility: Eligibility, correlationId: string, expectedVersion?: number): Promise<Driver | null> {
       return withTransaction(pool, async (client) => {
         const driver = await drivers.findById(client, driverId, true);
         if (!driver || driver.eligibility === eligibility) return driver;
+        if (expectedVersion !== undefined && driver.version !== expectedVersion) throw new DriverVersionConflictError();
         const online = onlineAfterEligibility(driver, eligibility);
         const written = await drivers.updateState(client, driver.id, { online, eligibility });
         const updated = { ...driver, eligibility, online, ...written };
@@ -119,7 +119,7 @@ export function createDriverService(pool: pg.Pool) {
      * DriverOnlineChanged caused by the identity event. Stale events are dropped.
      */
     async applyIdentityEvent(client: pg.PoolClient, identityEvent: EventEnvelope): Promise<void> {
-      const payload = IdentityUserPayload.safeParse(identityEvent.payload);
+      const payload = IdentityUserPayloadSchema.safeParse(identityEvent.payload);
       if (!payload.success || payload.data.userId !== identityEvent.aggregateId) throw new PermanentEventError("invalid_payload");
       const driver = await drivers.findByUserId(client, payload.data.userId, true);
       if (!driver) return;

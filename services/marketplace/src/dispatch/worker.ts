@@ -36,11 +36,11 @@ export interface Estimated {
 export const retryDelayMs = (attempt: number) => Math.min(10_000, 1_000 * 2 ** Math.min(4, Math.max(0, attempt - 1)));
 
 /**
- * The matching loop (docs/spec/05b §6.1): claim due jobs, read the ride's
- * dispatch context, find fresh candidates, estimate pickup ETAs with one
- * bounded route-matrix call, rank them and reserve the best one through the
- * ride service (which owns the atomic hold). A 409 moves to the next
- * candidate. All timing is durable in the job row: no in-memory expiry.
+ * The matching loop: claim due jobs, read the ride's dispatch context, find
+ * fresh candidates, estimate pickup ETAs with one bounded route-matrix call,
+ * rank them and reserve the best one through the ride service (which owns the
+ * atomic hold). A 409 moves to the next candidate. All timing is durable in the
+ * job row: no in-memory expiry.
  */
 export function createDispatchWorker(deps: {
   pool: pg.Pool;

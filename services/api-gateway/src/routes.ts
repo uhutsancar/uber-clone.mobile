@@ -64,14 +64,10 @@ export interface GatewayRoute {
   delegate?: { audience: ServiceAudience; scope: InternalScope };
 }
 
-/**
- * The only public routes, used both for routing and for the OpenAPI document,
- * so the published list is exactly what runs. Future rows of the spec's route
- * table are added with their owner service, never as placeholders.
- */
 /** Stripe PaymentMethod ids (PaymentMethodIdSchema), for path validation before any upstream call. */
 const PAYMENT_METHOD_ID = /^pm_[A-Za-z0-9]{8,64}$/;
 
+/** The only public routes, used both for routing and for the OpenAPI document, so the published list is exactly what runs. */
 export const ROUTES: readonly GatewayRoute[] = [
   {
     method: "GET",

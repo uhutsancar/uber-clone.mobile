@@ -23,7 +23,7 @@ export const SHUTDOWN = Symbol.for("uber-clone.telemetry.shutdown");
 
 /**
  * Query strings can carry coordinates (nearby search) or provider keys, and the
- * client address is personal data: none of them go into spans (docs/spec/06 §15).
+ * client address is personal data: none of them go into spans.
  */
 function redact(span: Span) {
   span.setAttribute("url.query", "[redacted]");

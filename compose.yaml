@@ -1,23 +1,7 @@
-# Local platform infrastructure (Faz 2). The normal profile has NO PostgreSQL
-# container: migrations run against the owner's external PostgreSQL (DATABASE_URL
-# in the ignored root .env). Business services are added by later phases.
-#
-#   npm run infra:up        Kafka (KRaft) + topics, Redis, Kafka UI, Redis Insight
-#   npm run infra:smoke     real produce/consume + Redis PING/GEO/TTL/ACL checks
-#   npm run db:check        read-only connection/permission smoke on DATABASE_URL
-#   npm run db:migrate      apply pending migrations to DATABASE_URL (owner-approved)
-#   npm run test:db         migrations + constraint/index tests on a disposable PostGIS
-#   npm run db:logins       create/update per-service DB logins from their URLs (owner-approved)
-#   npm run core:up         Faz 3/4 services: api-gateway (127.0.0.1:8080), identity, driver,
-#                           routing-pricing, ride, payment (each with its outbox relay to Kafka)
-#   npm run test:services   service typecheck + unit + cross-service integration tests
-#   npm run test:kafka-restart  outbox relay + inbox consumer across a real broker restart
-#   npm run test:stripe-sandbox  payment adapter against the real Stripe test-mode API
-#   npm run sandbox:up      Faz 4C Sandbox smoke: full stack on disposable data
-#                           (127.0.0.1:8180) + Stripe CLI webhook forwarding
-#   npm run ops:up          Faz 6B observability: OTel collector, Prometheus (127.0.0.1:9090),
-#                           Tempo, Loki, Grafana (127.0.0.1:${GRAFANA_PORT:-3030}) with provisioned dashboards/alerts
-#   npm run perf:*          Faz 6C isolated load/stress tests (k6) on disposable data
+# Local stack, started through the npm scripts in package.json. The normal profile has NO
+# PostgreSQL container: migrations and services use the owner's external PostgreSQL
+# (DATABASE_URL in the ignored root .env). The test, sandbox and perf profiles run on
+# disposable containers and never touch that database.
 #
 # Never run `docker compose down -v`: it deletes the Kafka/Redis volumes.
 
@@ -62,7 +46,7 @@ x-perf-service: &perf-service
       limits: { cpus: "1", memory: 256m }
   logging: *logging
 
-# OpenTelemetry (Faz 6B): every service exports traces, metrics and JSON logs over OTLP to the
+# OpenTelemetry: every service exports traces, metrics and JSON logs over OTLP to the
 # collector of the ops profile. Without the collector the exporters drop data; requests are
 # never affected. Root traces are sampled by OTEL_TRACES_SAMPLER_ARG (upstream decisions win).
 x-otel: &otel
@@ -70,6 +54,62 @@ x-otel: &otel
   OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-1}
   OTEL_SEMCONV_STABILITY_OPT_IN: http
   DEPLOYMENT_ENVIRONMENT: ${DEPLOYMENT_ENVIRONMENT:-local}
+
+# Shared by every core service: read-only root, no Linux capability is kept, and secrets are
+# mounted as files, never put in the environment.
+x-core-service: &core-service
+  profiles: ["core"]
+  init: true
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  networks: [services, data, egress, telemetry]
+  healthcheck:
+    test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+process.env.PORT+'/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+    interval: 10s
+    timeout: 5s
+    retries: 6
+    start_period: 10s
+  restart: unless-stopped
+  stop_grace_period: 20s
+  deploy:
+    resources:
+      limits: { cpus: "1", memory: 256m }
+  logging: *logging
+
+x-service-build: &service-build
+  context: .
+  dockerfile: infra/docker/service.Dockerfile
+  target: runtime
+
+# `localhost` inside a container is the container itself: a database on this machine is
+# reached through Docker's host gateway.
+x-service-db: &service-db
+  DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
+  DB_CA_FILE: ${DB_CA_FILE:-}
+  DB_LOCALHOST_ALIAS: host.docker.internal
+
+x-service-kafka: &service-kafka
+  KAFKA_BROKERS: kafka:29092
+
+x-service-redis: &service-redis
+  REDIS_HOST: redis
+  REDIS_USERNAME: app
+  REDIS_PASSWORD_FILE: /run/secrets/redis_app_password
+
+# Public keys only: a service that verifies tokens can never mint one.
+x-verify-tokens: &verify-tokens
+  INTERNAL_TOKEN_PUBLIC_JWK_FILE: /run/secrets/internal_token_public_jwk
+  ADMIN_SERVICE_PUBLIC_JWK_FILE: /run/secrets/admin_service_public_jwk
+
+x-clerk-session: &clerk-session
+  CLERK_JWT_KEY_FILE: /run/secrets/clerk_jwt_key
+  CLERK_SECRET_KEY_FILE: /run/secrets/clerk_secret_key
+  CLERK_ISSUER: ${CLERK_ISSUER:-}
+  CLERK_AUTHORIZED_PARTIES: ${CLERK_AUTHORIZED_PARTIES:-}
 
 services:
   kafka:
@@ -89,7 +129,7 @@ services:
       KAFKA_LOG_DIRS: /var/lib/kafka/data
       # Topics come only from kafka-init (infra/kafka/topics.txt).
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
-      # Single dev broker: RF=1 is not HA. Production (Faz 7): RF=3, min ISR=2.
+      # Single dev broker: RF=1 is not HA. Production: RF=3, min ISR=2.
       KAFKA_DEFAULT_REPLICATION_FACTOR: 1
       KAFKA_MIN_INSYNC_REPLICAS: 1
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
@@ -239,12 +279,8 @@ services:
     init: true
     secrets: [database_url]
     environment:
+      <<: *service-db
       DATABASE_URL_FILE: /run/secrets/database_url
-      DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
-      DB_CA_FILE: ${DB_CA_FILE:-}
-      # `localhost` inside a container is the container itself; a DB on this host
-      # is reached through Docker's host gateway.
-      DB_LOCALHOST_ALIAS: host.docker.internal
     extra_hosts:
       - "host.docker.internal:host-gateway"
     networks: [egress]
@@ -254,204 +290,102 @@ services:
         limits: { cpus: "1", memory: 256m }
     logging: *logging
 
-  # Faz 3 core services (profile "core"). Each has its own image, DB login and
-  # secrets; only the gateway has a host port. Services trust only the
-  # gateway-signed internal token (public key), never identity headers.
+  # Core services (profile "core"). Each has its own image, DB login and secrets;
+  # only the gateway, realtime and the admin console have a host port (127.0.0.1).
+  # Services trust only signed service tokens, never identity headers. A service
+  # stays not ready (503) until the migrations it needs are applied.
   identity:
-    profiles: ["core"]
+    <<: *core-service
     build:
-      context: .
-      dockerfile: infra/docker/service.Dockerfile
-      target: runtime
+      <<: *service-build
       args: { WORKSPACE: "@uber-clone/identity", SERVICE_DIR: services/identity }
     image: uber-clone/identity:local
-    init: true
-    secrets: [identity_database_url, internal_token_public_jwk, clerk_webhook_signing_secret]
+    secrets: [identity_database_url, internal_token_public_jwk, admin_service_public_jwk, clerk_webhook_signing_secret]
     environment:
-      <<: *otel
+      <<: [*otel, *service-db, *service-kafka, *verify-tokens]
       OTEL_SERVICE_NAME: identity
       PORT: "8081"
       DATABASE_URL_FILE: /run/secrets/identity_database_url
-      DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
-      DB_CA_FILE: ${DB_CA_FILE:-}
-      DB_LOCALHOST_ALIAS: host.docker.internal
-      INTERNAL_TOKEN_PUBLIC_JWK_FILE: /run/secrets/internal_token_public_jwk
       CLERK_WEBHOOK_SIGNING_SECRET_FILE: /run/secrets/clerk_webhook_signing_secret
-      KAFKA_BROKERS: kafka:29092
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    networks: [services, data, egress, telemetry]
-    healthcheck: &service-health
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+process.env.PORT+'/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
-      interval: 10s
-      timeout: 5s
-      retries: 6
-      start_period: 10s
-    restart: unless-stopped
-    stop_grace_period: 20s
-    deploy:
-      resources:
-        limits: { cpus: "1", memory: 256m }
-    logging: *logging
 
   driver:
-    profiles: ["core"]
+    <<: *core-service
     build:
-      context: .
-      dockerfile: infra/docker/service.Dockerfile
-      target: runtime
+      <<: *service-build
       args: { WORKSPACE: "@uber-clone/driver", SERVICE_DIR: services/driver }
     image: uber-clone/driver:local
-    init: true
-    secrets: [driver_database_url, internal_token_public_jwk]
+    secrets: [driver_database_url, internal_token_public_jwk, admin_service_public_jwk]
     environment:
-      <<: *otel
+      <<: [*otel, *service-db, *service-kafka, *verify-tokens]
       OTEL_SERVICE_NAME: driver
       PORT: "8082"
       DATABASE_URL_FILE: /run/secrets/driver_database_url
-      DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
-      DB_CA_FILE: ${DB_CA_FILE:-}
-      DB_LOCALHOST_ALIAS: host.docker.internal
-      INTERNAL_TOKEN_PUBLIC_JWK_FILE: /run/secrets/internal_token_public_jwk
-      KAFKA_BROKERS: kafka:29092
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    networks: [services, data, egress, telemetry]
-    healthcheck: *service-health
-    restart: unless-stopped
-    stop_grace_period: 20s
-    deploy:
-      resources:
-        limits: { cpus: "1", memory: 256m }
-    logging: *logging
 
   routing-pricing:
-    profiles: ["core"]
+    <<: *core-service
     build:
-      context: .
-      dockerfile: infra/docker/service.Dockerfile
-      target: runtime
+      <<: *service-build
       args: { WORKSPACE: "@uber-clone/routing-pricing", SERVICE_DIR: services/routing-pricing }
     image: uber-clone/routing-pricing:local
-    init: true
-    secrets: [pricing_database_url, internal_token_public_jwk, google_routes_api_key, marketplace_service_public_jwk, redis_app_password]
+    secrets:
+      [pricing_database_url, internal_token_public_jwk, admin_service_public_jwk, google_routes_api_key, marketplace_service_public_jwk, redis_app_password]
     environment:
-      <<: *otel
+      # Redis holds the surge multipliers of the analytics worker. Stale, missing or slow: base policy x1.0.
+      <<: [*otel, *service-db, *service-kafka, *service-redis, *verify-tokens]
       OTEL_SERVICE_NAME: routing-pricing
       PORT: "8083"
       DATABASE_URL_FILE: /run/secrets/pricing_database_url
-      DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
-      DB_CA_FILE: ${DB_CA_FILE:-}
-      DB_LOCALHOST_ALIAS: host.docker.internal
-      INTERNAL_TOKEN_PUBLIC_JWK_FILE: /run/secrets/internal_token_public_jwk
       # Server-only Google Routes key (not the mobile Maps key). Unset: quotes answer 503.
       GOOGLE_ROUTES_API_KEY_FILE: /run/secrets/google_routes_api_key
       # Dispatch ETA matrix: only marketplace-signed calls; elements per minute per replica.
       MARKETPLACE_SERVICE_PUBLIC_JWK_FILE: /run/secrets/marketplace_service_public_jwk
       ROUTE_MATRIX_ELEMENTS_PER_MINUTE: ${ROUTE_MATRIX_ELEMENTS_PER_MINUTE:-300}
-      # Faz 6A surge multipliers (analytics -> Redis). Stale, missing or slow -> base policy x1.0.
-      REDIS_HOST: redis
-      REDIS_USERNAME: app
-      REDIS_PASSWORD_FILE: /run/secrets/redis_app_password
-      KAFKA_BROKERS: kafka:29092
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    networks: [services, data, egress, telemetry]
-    healthcheck: *service-health
-    restart: unless-stopped
-    stop_grace_period: 20s
-    deploy:
-      resources:
-        limits: { cpus: "1", memory: 256m }
-    logging: *logging
 
   ride:
-    profiles: ["core"]
+    <<: *core-service
     build:
-      context: .
-      dockerfile: infra/docker/service.Dockerfile
-      target: runtime
+      <<: *service-build
       args: { WORKSPACE: "@uber-clone/ride", SERVICE_DIR: services/ride }
     image: uber-clone/ride:local
-    init: true
-    secrets: [ride_database_url, internal_token_public_jwk, marketplace_service_public_jwk, realtime_service_public_jwk]
+    secrets:
+      [ride_database_url, internal_token_public_jwk, admin_service_public_jwk, marketplace_service_public_jwk, realtime_service_public_jwk]
     environment:
-      <<: *otel
+      <<: [*otel, *service-db, *service-kafka, *verify-tokens]
       OTEL_SERVICE_NAME: ride
       PORT: "8084"
       DATABASE_URL_FILE: /run/secrets/ride_database_url
-      DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
-      DB_CA_FILE: ${DB_CA_FILE:-}
-      DB_LOCALHOST_ALIAS: host.docker.internal
-      INTERNAL_TOKEN_PUBLIC_JWK_FILE: /run/secrets/internal_token_public_jwk
       ROUTING_PRICING_URL: http://routing-pricing:8083
-      KAFKA_BROKERS: kafka:29092
-      # The marketplace (Faz 5) dispatches paid rides: only its signed calls may reserve
-      # drivers; realtime may check ride participants. An unpaid ride is cancelled after
-      # the payment window; an offer expires after OFFER_TTL_SECONDS (durable, in the DB).
+      # Only marketplace-signed calls may reserve drivers; realtime may check ride participants.
       MARKETPLACE_SERVICE_PUBLIC_JWK_FILE: /run/secrets/marketplace_service_public_jwk
       REALTIME_SERVICE_PUBLIC_JWK_FILE: /run/secrets/realtime_service_public_jwk
       OFFER_TTL_SECONDS: ${OFFER_TTL_SECONDS:-15}
       PAYMENT_WINDOW_SECONDS: ${PAYMENT_WINDOW_SECONDS:-900}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    networks: [services, data, egress, telemetry]
-    # Not ready (503) until the rides schema exists (migration 0011 needs PostGIS).
-    healthcheck: *service-health
-    restart: unless-stopped
-    stop_grace_period: 20s
-    deploy:
-      resources:
-        limits: { cpus: "1", memory: 256m }
-    logging: *logging
 
-  # Stripe test mode only (a live key stops it at startup). egress: Stripe API.
+  # Stripe test mode only: a live key stops it at startup.
   payment:
-    profiles: ["core"]
+    <<: *core-service
     build:
-      context: .
-      dockerfile: infra/docker/service.Dockerfile
-      target: runtime
+      <<: *service-build
       args: { WORKSPACE: "@uber-clone/payment", SERVICE_DIR: services/payment }
     image: uber-clone/payment:local
-    init: true
-    secrets: [payment_database_url, internal_token_public_jwk, stripe_secret_key, stripe_webhook_secret]
+    secrets: [payment_database_url, internal_token_public_jwk, admin_service_public_jwk, stripe_secret_key, stripe_webhook_secret]
     environment:
-      <<: *otel
+      <<: [*otel, *service-db, *service-kafka, *verify-tokens]
       OTEL_SERVICE_NAME: payment
       PORT: "8086"
       DATABASE_URL_FILE: /run/secrets/payment_database_url
-      DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
-      DB_CA_FILE: ${DB_CA_FILE:-}
-      DB_LOCALHOST_ALIAS: host.docker.internal
-      INTERNAL_TOKEN_PUBLIC_JWK_FILE: /run/secrets/internal_token_public_jwk
       STRIPE_SECRET_KEY_FILE: /run/secrets/stripe_secret_key
       STRIPE_WEBHOOK_SECRET_FILE: /run/secrets/stripe_webhook_secret
-      KAFKA_BROKERS: kafka:29092
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    networks: [services, data, egress, telemetry]
-    # Not ready (503) until the payments saga schema exists (migration 0013).
-    healthcheck: *service-health
-    restart: unless-stopped
-    stop_grace_period: 20s
-    deploy:
-      resources:
-        limits: { cpus: "1", memory: 256m }
-    logging: *logging
 
   api-gateway:
-    profiles: ["core"]
+    <<: *core-service
     build:
-      context: .
-      dockerfile: infra/docker/service.Dockerfile
-      target: runtime
+      <<: *service-build
       args: { WORKSPACE: "@uber-clone/api-gateway", SERVICE_DIR: services/api-gateway }
     image: uber-clone/api-gateway:local
-    init: true
     secrets: [internal_token_private_jwk, redis_app_password, clerk_jwt_key, clerk_secret_key]
     environment:
-      <<: *otel
+      <<: [*otel, *service-redis, *clerk-session]
       OTEL_SERVICE_NAME: api-gateway
       PORT: "8080"
       IDENTITY_URL: http://identity:8081
@@ -460,144 +394,121 @@ services:
       ROUTING_PRICING_URL: http://routing-pricing:8083
       PAYMENT_URL: http://payment:8086
       MARKETPLACE_URL: http://marketplace:8085
-      REDIS_HOST: redis
-      REDIS_USERNAME: app
-      REDIS_PASSWORD_FILE: /run/secrets/redis_app_password
       INTERNAL_TOKEN_PRIVATE_JWK_FILE: /run/secrets/internal_token_private_jwk
-      CLERK_JWT_KEY_FILE: /run/secrets/clerk_jwt_key
-      CLERK_SECRET_KEY_FILE: /run/secrets/clerk_secret_key
-      CLERK_ISSUER: ${CLERK_ISSUER:-}
-      CLERK_AUTHORIZED_PARTIES: ${CLERK_AUTHORIZED_PARTIES:-}
     ports:
       - "127.0.0.1:8080:8080"
-    networks: [services, data, egress, telemetry]
     depends_on:
       identity: { condition: service_healthy }
       driver: { condition: service_healthy }
       redis: { condition: service_healthy }
-    healthcheck: *service-health
-    restart: unless-stopped
-    stop_grace_period: 20s
-    deploy:
-      resources:
-        limits: { cpus: "1", memory: 256m }
-    logging: *logging
 
-  # Faz 5 marketplace deploy unit: Location (GPS ingestion, Redis GEO live index, S2/H3,
-  # nearby) and Dispatch (durable jobs, ETA ranking, reservations through ride). Two DB
-  # logins, one per domain. No host port: reached through the gateway and realtime.
+  # One deploy unit with two domains: Location (GPS ingestion, Redis GEO live index, S2/H3,
+  # nearby) and Dispatch (durable jobs, ETA ranking, reservations through ride). Each domain
+  # has its own DB login.
   marketplace:
-    profiles: ["core"]
+    <<: *core-service
     build:
-      context: .
-      dockerfile: infra/docker/service.Dockerfile
-      target: runtime
+      <<: *service-build
       args: { WORKSPACE: "@uber-clone/marketplace", SERVICE_DIR: services/marketplace }
     image: uber-clone/marketplace:local
-    init: true
     secrets:
-      [location_database_url, dispatch_database_url, internal_token_public_jwk, marketplace_service_private_jwk, realtime_service_public_jwk, redis_app_password]
+      [
+        location_database_url,
+        dispatch_database_url,
+        internal_token_public_jwk,
+        admin_service_public_jwk,
+        marketplace_service_private_jwk,
+        realtime_service_public_jwk,
+        redis_app_password,
+      ]
     environment:
-      <<: *otel
+      <<: [*otel, *service-db, *service-kafka, *service-redis, *verify-tokens]
       OTEL_SERVICE_NAME: marketplace
       PORT: "8085"
       LOCATION_DATABASE_URL_FILE: /run/secrets/location_database_url
       DISPATCH_DATABASE_URL_FILE: /run/secrets/dispatch_database_url
-      DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
-      DB_CA_FILE: ${DB_CA_FILE:-}
-      DB_LOCALHOST_ALIAS: host.docker.internal
-      INTERNAL_TOKEN_PUBLIC_JWK_FILE: /run/secrets/internal_token_public_jwk
       MARKETPLACE_SERVICE_PRIVATE_JWK_FILE: /run/secrets/marketplace_service_private_jwk
       REALTIME_SERVICE_PUBLIC_JWK_FILE: /run/secrets/realtime_service_public_jwk
       RIDE_URL: http://ride:8084
       ROUTING_PRICING_URL: http://routing-pricing:8083
-      REDIS_HOST: redis
-      REDIS_USERNAME: app
-      REDIS_PASSWORD_FILE: /run/secrets/redis_app_password
-      KAFKA_BROKERS: kafka:29092
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    networks: [services, data, egress, telemetry]
-    # Not ready (503) until migrations 0016-0017 exist (PostGIS) and a service zone is loaded.
-    healthcheck: *service-health
-    restart: unless-stopped
-    stop_grace_period: 20s
     deploy:
       resources:
         limits: { cpus: "1", memory: 384m }
-    logging: *logging
 
   # Socket.IO for both apps (Redis Streams adapter: any number of replicas). The handshake
   # needs a single-use gateway ticket (POST /v1/realtime/ticket), never the Clerk token.
   realtime:
-    profiles: ["core"]
+    <<: *core-service
     build:
-      context: .
-      dockerfile: infra/docker/service.Dockerfile
-      target: runtime
+      <<: *service-build
       args: { WORKSPACE: "@uber-clone/realtime", SERVICE_DIR: services/realtime }
     image: uber-clone/realtime:local
-    init: true
     secrets: [internal_token_public_jwk, realtime_service_private_jwk, redis_app_password]
     environment:
-      <<: *otel
+      <<: [*otel, *service-kafka, *service-redis]
       OTEL_SERVICE_NAME: realtime
       PORT: "8090"
       INTERNAL_TOKEN_PUBLIC_JWK_FILE: /run/secrets/internal_token_public_jwk
       REALTIME_SERVICE_PRIVATE_JWK_FILE: /run/secrets/realtime_service_private_jwk
       RIDE_URL: http://ride:8084
       MARKETPLACE_URL: http://marketplace:8085
-      REDIS_HOST: redis
-      REDIS_USERNAME: app
-      REDIS_PASSWORD_FILE: /run/secrets/redis_app_password
-      KAFKA_BROKERS: kafka:29092
     ports:
       - "127.0.0.1:8090:8090"
-    networks: [services, data, telemetry]
-    healthcheck: *service-health
-    restart: unless-stopped
-    stop_grace_period: 20s
-    deploy:
-      resources:
-        limits: { cpus: "1", memory: 256m }
-    logging: *logging
 
-  # One-shot: `npm run db:logins`. Creates/updates uber_<service>_svc logins
-  # (SCRAM verifier computed locally) as members of their domain role only.
-  # Faz 6A analytics worker: Kafka GPS/ride/fleet events -> event-time H3 supply/demand windows
-  # and bounded surge multipliers in Redis (read by routing-pricing). No DB, no public port;
-  # any number of replicas share the partitions and one closes each window.
+  # Kafka GPS/ride/fleet events -> event-time H3 supply/demand windows and bounded surge
+  # multipliers in Redis (read by routing-pricing). No database; any number of replicas
+  # share the partitions and one closes each window.
   analytics:
-    profiles: ["core"]
+    <<: *core-service
     build:
-      context: .
-      dockerfile: infra/docker/service.Dockerfile
-      target: runtime
+      <<: *service-build
       args: { WORKSPACE: "@uber-clone/analytics", SERVICE_DIR: services/analytics }
     image: uber-clone/analytics:local
-    init: true
     secrets: [redis_app_password]
     environment:
-      <<: *otel
+      <<: [*otel, *service-kafka, *service-redis]
       OTEL_SERVICE_NAME: analytics
       PORT: "8087"
-      REDIS_HOST: redis
-      REDIS_USERNAME: app
-      REDIS_PASSWORD_FILE: /run/secrets/redis_app_password
-      KAFKA_BROKERS: kafka:29092
       ANALYTICS_WINDOW_SECONDS: ${ANALYTICS_WINDOW_SECONDS:-30}
-    networks: [data, telemetry]
+    networks: [services, data, telemetry]
     depends_on:
       redis: { condition: service_healthy }
       kafka-init: { condition: service_completed_successfully }
-    healthcheck: *service-health
-    restart: unless-stopped
-    stop_grace_period: 20s
     deploy:
       resources:
         limits: { cpus: "0.5", memory: 256m }
-    logging: *logging
 
+  # Operator console. 127.0.0.1 only here; in production behind a VPN or SSO proxy, never on
+  # the public load balancer.
+  admin:
+    <<: *core-service
+    build:
+      <<: *service-build
+      args: { WORKSPACE: "@uber-clone/admin", SERVICE_DIR: services/admin }
+    image: uber-clone/admin:local
+    secrets: [admin_database_url, admin_service_private_jwk, clerk_jwt_key, clerk_secret_key]
+    environment:
+      <<: [*otel, *service-db, *clerk-session]
+      OTEL_SERVICE_NAME: admin
+      PORT: "8088"
+      DATABASE_URL_FILE: /run/secrets/admin_database_url
+      ADMIN_SERVICE_PRIVATE_JWK_FILE: /run/secrets/admin_service_private_jwk
+      ADMIN_REQUIRE_MFA: ${ADMIN_REQUIRE_MFA:-true}
+      API_GATEWAY_URL: http://api-gateway:8080
+      IDENTITY_URL: http://identity:8081
+      DRIVER_URL: http://driver:8082
+      RIDE_URL: http://ride:8084
+      ROUTING_PRICING_URL: http://routing-pricing:8083
+      PAYMENT_URL: http://payment:8086
+      MARKETPLACE_URL: http://marketplace:8085
+      REALTIME_URL: http://realtime:8090
+      ANALYTICS_URL: http://analytics:8087
+    ports:
+      - "127.0.0.1:8088:8088"
+    networks: [services, egress, telemetry]
+
+  # One-shot: `npm run db:logins`. Creates/updates uber_<service>_svc logins
+  # (SCRAM verifier computed locally) as members of their domain role only.
   db-logins:
     profiles: ["tools"]
     build:
@@ -608,8 +519,19 @@ services:
     init: true
     command: ["logins"]
     secrets:
-      [database_url, identity_database_url, driver_database_url, ride_database_url, pricing_database_url, payment_database_url, location_database_url, dispatch_database_url]
+      [
+        database_url,
+        identity_database_url,
+        driver_database_url,
+        ride_database_url,
+        pricing_database_url,
+        payment_database_url,
+        location_database_url,
+        dispatch_database_url,
+        admin_database_url,
+      ]
     environment:
+      <<: *service-db
       DATABASE_URL_FILE: /run/secrets/database_url
       IDENTITY_DATABASE_URL_FILE: /run/secrets/identity_database_url
       DRIVER_DATABASE_URL_FILE: /run/secrets/driver_database_url
@@ -618,9 +540,7 @@ services:
       PAYMENT_DATABASE_URL_FILE: /run/secrets/payment_database_url
       LOCATION_DATABASE_URL_FILE: /run/secrets/location_database_url
       DISPATCH_DATABASE_URL_FILE: /run/secrets/dispatch_database_url
-      DB_SSL_MODE: ${DB_SSL_MODE:-verify-full}
-      DB_CA_FILE: ${DB_CA_FILE:-}
-      DB_LOCALHOST_ALIAS: host.docker.internal
+      ADMIN_DATABASE_URL_FILE: /run/secrets/admin_database_url
     extra_hosts:
       - "host.docker.internal:host-gateway"
     networks: [egress]
@@ -725,6 +645,8 @@ services:
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@test-kafka:9093
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_LISTENERS: INTERNAL://:29092,CONTROLLER://:9093
+      # The default of 50 takes a fresh broker most of a minute on a hard disk; no group can join before.
+      KAFKA_OFFSETS_TOPIC_NUM_PARTITIONS: 3
       KAFKA_ADVERTISED_LISTENERS: INTERNAL://test-kafka:29092
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
       KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
@@ -774,7 +696,7 @@ services:
     restart: "no"
     logging: *logging
 
-  # --- Faz 4 Stripe Sandbox (profile sandbox; test mode only, disposable data) ---
+  # --- Stripe Sandbox (profile sandbox; test mode only, disposable data) ---
 
   # Stripe CLI webhook forwarding ("Test with a local listener"): signs events with the
   # CLI's test-mode endpoint secret (`npm run stripe:webhook-secret` stores it in .env
@@ -800,10 +722,10 @@ services:
         limits: { cpus: "0.5", memory: 128m }
     logging: *logging
 
-  # The whole Faz 5 backend in one process on the disposable PostGIS/Redis/Kafka of the test
+  # The whole backend in one process on the disposable PostGIS/Redis/Kafka of the test
   # profile, for the device smoke (Expo Go -> adb reverse -> 127.0.0.1:8180 HTTP and :8190
   # Socket.IO). Real Clerk session verification and real Stripe test mode; the route provider
-  # is a labelled straight-line fixture (B-05: no Google Routes key) and `npm run sandbox:sim`
+  # is a labelled straight-line fixture and `npm run sandbox:sim`
   # drives labelled SIMULATED drivers through the loopback control port.
   sandbox-stack:
     profiles: ["sandbox"]
@@ -857,7 +779,7 @@ services:
     restart: "no"
     logging: *logging
 
-  # ---- Faz 6B observability (profile ops): `npm run ops:up` ----------------------------------
+  # --- Observability (profile ops) ---
   # Services -> OTLP -> collector -> Prometheus (metrics, 127.0.0.1:9090), Tempo (traces),
   # Loki (logs) -> Grafana (127.0.0.1:GRAFANA_PORT, default 3030; admin password GRAFANA_ADMIN_PASSWORD in .env).
   # The collector also scrapes Kafka (consumer lag, partitions) and Redis (memory, evictions).
@@ -966,7 +888,7 @@ services:
         limits: { cpus: "0.5", memory: 256m }
     logging: *logging
 
-  # --- Faz 6C perf profile: isolated load tests (docs/spec/06 §16.3, §18.2) ---
+  # --- Isolated load tests (profile perf) ---
   # The real gateway, identity, driver, marketplace and analytics images on the disposable
   # test PostGIS/Redis/Kafka, with labelled synthetic accounts (perf-seed) and a throwaway
   # Clerk test issuer. Only the route provider is a fixture (perf-pricing): Google, Stripe
@@ -1149,6 +1071,8 @@ secrets:
     environment: LOCATION_DATABASE_URL
   dispatch_database_url:
     environment: DISPATCH_DATABASE_URL
+  admin_database_url:
+    environment: ADMIN_DATABASE_URL
   stripe_secret_key:
     environment: STRIPE_SECRET_KEY
   stripe_webhook_secret:
@@ -1167,6 +1091,10 @@ secrets:
     environment: REALTIME_SERVICE_PRIVATE_JWK
   realtime_service_public_jwk:
     environment: REALTIME_SERVICE_PUBLIC_JWK
+  admin_service_private_jwk:
+    environment: ADMIN_SERVICE_PRIVATE_JWK
+  admin_service_public_jwk:
+    environment: ADMIN_SERVICE_PUBLIC_JWK
   clerk_jwt_key:
     environment: CLERK_JWT_KEY
   clerk_secret_key:

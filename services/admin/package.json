@@ -1,0 +1,27 @@
+{
+  "name": "@uber-clone/admin",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Operator console: Clerk sign-in with a second factor, roles, an append-only audit log and a small panel. Private network only, never behind the public gateway.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@uber-clone/clerk-auth": "*",
+    "@uber-clone/contracts": "*",
+    "@uber-clone/db": "*",
+    "@uber-clone/service-kit": "*",
+    "fastify": "^5.12.8",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "~24.2.1",
+    "@types/pg": "^8.23.1",
+    "typescript": "~6.0.3"
+  }
+}

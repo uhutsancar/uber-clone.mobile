@@ -1,4 +1,4 @@
-# Faz 6B Tempo (single binary, local filesystem). Traces arrive from the collector (OTLP/HTTP).
+# Tempo (single binary, local filesystem). Traces arrive from the collector (OTLP/HTTP).
 stream_over_http_enabled: true
 server:
   http_listen_port: 3200

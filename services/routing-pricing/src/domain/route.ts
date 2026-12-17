@@ -10,7 +10,6 @@ export interface RouteResult {
   polyline: string | null;
 }
 
-/** Map domain port (docs/spec/03 §7.1). */
 export interface RouteProvider {
   readonly source: "google_routes";
   /** null: the provider answered and found no drivable route. Throws RouteUnavailableError when it cannot answer. */
@@ -28,7 +27,7 @@ export interface MatrixElement {
   distanceM: number | null;
 }
 
-/** Many origins (candidate drivers) to one destination (the pickup): dispatch ETA (docs/spec/05b §5). */
+/** Many origins (candidate drivers) to one destination (the pickup): dispatch ETA. */
 export interface RouteMatrixProvider {
   readonly source: "google_routes";
   /** One element per origin, in origin order. Throws RouteUnavailableError when the provider cannot answer. */

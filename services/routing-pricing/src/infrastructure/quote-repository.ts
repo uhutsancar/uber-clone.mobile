@@ -1,4 +1,5 @@
 import type { FareLine } from "@uber-clone/contracts";
+import type { RetentionTask } from "@uber-clone/db";
 import type pg from "pg";
 
 export interface Place {
@@ -93,3 +94,24 @@ export async function findQuote(db: pg.Pool | pg.ClientBase, quoteId: string): P
     expiresAt: row.expires_at,
   };
 }
+
+/** The quotes still stored for one rider (see QUOTE_RETENTION). */
+export async function personalData(pool: pg.Pool, userId: string): Promise<Record<string, unknown>> {
+  const { rows } = await pool.query(
+    `SELECT id AS "quoteId", category, amount_minor::text AS "amountMinor", currency, pickup_lat AS "pickupLat", pickup_lon AS "pickupLon",
+            pickup_address AS "pickupAddress", dropoff_lat AS "dropoffLat", dropoff_lon AS "dropoffLon", dropoff_address AS "dropoffAddress",
+            created_at AS "createdAt"
+     FROM pricing.fare_quotes WHERE rider_id = $1 ORDER BY created_at DESC LIMIT 5000`,
+    [userId],
+  );
+  return { quotes: rows };
+}
+
+/** A booked ride keeps its own copy of the price; an old quote only holds a search the rider once made. */
+export const QUOTE_RETENTION: RetentionTask[] = [
+  {
+    name: "expired quotes",
+    sql: `DELETE FROM pricing.fare_quotes WHERE id IN (
+            SELECT id FROM pricing.fare_quotes WHERE expires_at < now() - interval '30 days' LIMIT $1)`,
+  },
+];

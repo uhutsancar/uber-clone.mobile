@@ -2,7 +2,7 @@
   "name": "@uber-clone/telemetry",
   "version": "0.1.0",
   "private": true,
-  "description": "Server-only OpenTelemetry bootstrap (Faz 6B): traces, metrics and logs over OTLP to the collector; preloaded with `node --import`. Off when OTEL_EXPORTER_OTLP_ENDPOINT is unset.",
+  "description": "Server-only OpenTelemetry bootstrap: traces, metrics and logs over OTLP to the collector; preloaded with `node --import`. Off when OTEL_EXPORTER_OTLP_ENDPOINT is unset.",
   "type": "module",
   "main": "src/index.ts",
   "types": "src/index.ts",

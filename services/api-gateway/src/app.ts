@@ -1,3 +1,4 @@
+import type { ClerkVerifier } from "@uber-clone/clerk-auth";
 import {
   DELEGATED_TOKEN_HEADER,
   HttpError,
@@ -7,7 +8,6 @@ import {
 } from "@uber-clone/service-kit";
 import type { FastifyReply, FastifyRequest } from "fastify";
 
-import type { ClerkVerifier } from "./clerk-auth.ts";
 import type { GatewayConfig } from "./config.ts";
 import type { DriverResolver } from "./driver-resolver.ts";
 import { buildOpenApi } from "./openapi.ts";
@@ -16,7 +16,7 @@ import { ROUTES, type GatewayRoute } from "./routes.ts";
 import type { UserResolver } from "./user-resolver.ts";
 
 export interface GatewayDeps {
-  config: Pick<GatewayConfig, "upstreams" | "limits" | "upstreamTimeoutMs" | "logLevel">;
+  config: Pick<GatewayConfig, "upstreams" | "limits" | "upstreamTimeoutMs" | "trustedProxies" | "logLevel">;
   verifyClerk: ClerkVerifier | null;
   rateLimit: RateLimiter;
   resolveUser: UserResolver;
@@ -54,7 +54,12 @@ function upstreamPath(route: GatewayRoute, request: FastifyRequest): string {
 
 export function buildGateway(deps: GatewayDeps) {
   const fetchImpl = deps.fetchImpl ?? fetch;
-  const app = createServiceApp({ name: "api-gateway", logLevel: deps.config.logLevel, readiness: deps.ready });
+  const app = createServiceApp({
+    name: "api-gateway",
+    logLevel: deps.config.logLevel,
+    readiness: deps.ready,
+    trustedProxies: deps.config.trustedProxies,
+  });
 
   // The gateway forwards bytes; owner services parse and validate them.
   app.removeAllContentTypeParsers();

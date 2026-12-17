@@ -1,9 +1,9 @@
 import { metrics } from "@opentelemetry/api";
 
 /**
- * Low-cardinality instruments only (docs/spec/06 §15): topic, result, group,
- * region and category. Cells, drivers and rides are never labels. Without a
- * registered SDK (tests) the OpenTelemetry API is a no-op.
+ * Low-cardinality instruments only: topic, result, group, region and category.
+ * Cells, drivers and rides are never labels. Without a registered SDK (tests)
+ * the OpenTelemetry API is a no-op.
  */
 export function createAnalyticsMetrics() {
   const meter = metrics.getMeter("analytics");

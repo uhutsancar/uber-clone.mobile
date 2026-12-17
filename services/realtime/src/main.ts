@@ -1,6 +1,6 @@
 import { createAdapter } from "@socket.io/redis-streams-adapter";
 import { IDENTITY_TOPIC, LOCATION_GPS_TOPIC, PAYMENTS_TOPIC, RIDES_TOPIC } from "@uber-clone/contracts";
-import { createKafka, createStreamConsumer, describeError, kafkaBrokersFromEnv, type StreamMessage, type StreamRejection } from "@uber-clone/kafka";
+import { createKafkaFromEnv, createStreamConsumer, describeError, type StreamMessage, type StreamRejection } from "@uber-clone/kafka";
 import {
   createInternalTokenSigner,
   createInternalTokenVerifier,
@@ -8,6 +8,7 @@ import {
   createServiceClient,
   intFromEnv,
   originFromEnv,
+  redisOptionsFromEnv,
   requireSecret,
   startService,
 } from "@uber-clone/service-kit";
@@ -17,10 +18,7 @@ import { createRealtimeServer } from "./server.ts";
 
 const env = process.env;
 const redisOptions: RedisOptions = {
-  host: env.REDIS_HOST?.trim() || "redis",
-  port: intFromEnv(env, "REDIS_PORT", 6379, 1, 65535),
-  username: env.REDIS_USERNAME?.trim() || "app",
-  password: requireSecret(env, "REDIS_PASSWORD"),
+  ...redisOptionsFromEnv(env),
   connectTimeout: 2_000,
 };
 // State and tickets: fail fast. The adapter gets its own connection (it blocks on XREAD).
@@ -62,7 +60,7 @@ const realtime = createRealtimeServer({
   log: app.log,
 });
 
-const kafka = createKafka(kafkaBrokersFromEnv(env), "realtime");
+const kafka = createKafkaFromEnv(env, "realtime");
 // Shared groups: each event is fanned out once; the adapter delivers it to every replica's sockets.
 const consumer = (groupId: string, topic: string, handleBatch: (messages: StreamMessage[]) => Promise<StreamRejection[]>, parallel = 1) =>
   createStreamConsumer({ kafka, groupId, topic, fromBeginning: false, partitionsConsumedConcurrently: parallel, handleBatch, log: app.log });

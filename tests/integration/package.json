@@ -9,8 +9,10 @@
     "test": "node --test --test-concurrency=1 \"test/*.test.ts\""
   },
   "dependencies": {
+    "@uber-clone/admin": "*",
     "@uber-clone/analytics": "*",
     "@uber-clone/api-gateway": "*",
+    "@uber-clone/clerk-auth": "*",
     "@uber-clone/contracts": "*",
     "@uber-clone/db": "*",
     "@uber-clone/driver": "*",

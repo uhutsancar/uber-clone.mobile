@@ -1,9 +1,9 @@
 import type { FareLine, RideCategory } from "@uber-clone/contracts";
 
 /**
- * Server-owned, versioned rate card (docs/spec/03 §7.2). These are sandbox
- * numbers for Stripe test mode, not a real tariff. A changed card gets a new
- * version, so every quote names the exact card it was priced with.
+ * Server-owned, versioned rate card. These are sandbox numbers for Stripe test
+ * mode, not a real tariff. A changed card gets a new version, so every quote
+ * names the exact card it was priced with.
  */
 export interface RateCard {
   version: string;

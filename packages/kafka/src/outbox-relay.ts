@@ -46,7 +46,7 @@ export interface OutboxRelayOptions {
 const POISON = /MSG_SIZE_TOO_LARGE|message size too large|RECORD_LIST_TOO_LARGE|INVALID_RECORD|INVALID_MSG\b/i;
 
 /**
- * Transactional outbox relay (docs/spec/03 §9.3).
+ * Transactional outbox relay.
  *
  * claim: in one statement, leases a bounded batch with FOR UPDATE SKIP LOCKED.
  *   Only the earliest unpublished event of each aggregate is eligible (an

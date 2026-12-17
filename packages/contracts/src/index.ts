@@ -95,6 +95,7 @@ export {
   GpsRejectionReasonSchema,
   GpsTelemetrySchema,
   IDENTITY_TOPIC,
+  IdentityUserPayloadSchema,
   LOCATION_GPS_TOPIC,
   LocationBatchResultSchema,
   LocationBatchSchema,

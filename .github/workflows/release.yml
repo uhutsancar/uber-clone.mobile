@@ -1,0 +1,97 @@
+# Started by hand. Tests, builds and scans one image per service, pushes it under the commit
+# SHA and upgrades the cluster after the approval of the chosen GitHub environment, which holds
+# the variables AWS_REGION, AWS_ROLE_ARN, EKS_CLUSTER and NAMESPACE and the secret HELM_VALUES
+# (the environment's values file). No long-lived cloud key is stored: AWS access uses OIDC.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        type: environment
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.environment }}
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  images:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: ${{ inputs.environment }}
+    permissions: { contents: read, id-token: write }
+    strategy:
+      matrix:
+        service: [api-gateway, identity, driver, routing-pricing, ride, payment, marketplace, realtime, analytics, admin, migration]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Build
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: |
+          if [ "$SERVICE" = migration ]; then
+            docker build --target migration -f infra/docker/node-tools.Dockerfile -t "release/$SERVICE" .
+          else
+            docker build --target runtime -f infra/docker/service.Dockerfile -t "release/$SERVICE" \
+              --build-arg "WORKSPACE=@uber-clone/$SERVICE" --build-arg "SERVICE_DIR=services/$SERVICE" .
+          fi
+      - name: Scan
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+            image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "release/$SERVICE"
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: ${{ vars.AWS_REGION }}
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
+      - name: Push
+        env:
+          SERVICE: ${{ matrix.service }}
+          IMAGE: ${{ steps.ecr.outputs.registry }}/uber-clone/${{ matrix.service }}:${{ github.sha }}
+        run: |
+          docker tag "release/$SERVICE" "$IMAGE"
+          docker push "$IMAGE"
+          docker inspect --format "$SERVICE {{index .RepoDigests 0}}" "$IMAGE" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    needs: images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: ${{ inputs.environment }}
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: ${{ vars.AWS_REGION }}
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
+      - name: Upgrade
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          EKS_CLUSTER: ${{ vars.EKS_CLUSTER }}
+          NAMESPACE: ${{ vars.NAMESPACE }}
+          HELM_VALUES: ${{ secrets.HELM_VALUES }}
+          REPOSITORY: ${{ steps.ecr.outputs.registry }}/uber-clone
+        run: |
+          aws eks update-kubeconfig --region "$AWS_REGION" --name "$EKS_CLUSTER"
+          printf '%s' "$HELM_VALUES" > "$RUNNER_TEMP/values.yaml"
+          helm upgrade --install ryde infra/deploy/chart --namespace "$NAMESPACE" \
+            --values "$RUNNER_TEMP/values.yaml" \
+            --set-string "image.repository=$REPOSITORY" --set-string "image.tag=$GITHUB_SHA" \
+            --wait --timeout 20m || { helm rollback ryde --namespace "$NAMESPACE" --wait; exit 1; }

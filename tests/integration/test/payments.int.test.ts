@@ -1,4 +1,4 @@
-// Faz 4A/4B: the ride <-> payment saga over real HTTP (gateway), a real Kafka
+// The ride <-> payment saga over real HTTP (gateway), a real Kafka
 // broker and a disposable PostGIS, with every service in-process. The payment
 // provider is the controlled fake of fake-stripe.ts (test code only): it keeps
 // Stripe's idempotency semantics and injects timeouts, drops and declines, so
@@ -17,7 +17,7 @@ import type { FastifyInstance } from "fastify";
 import { Redis } from "ioredis";
 
 import { buildGateway } from "../../../services/api-gateway/src/app.ts";
-import { createClerkVerifier } from "../../../services/api-gateway/src/clerk-auth.ts";
+import { createClerkVerifier } from "@uber-clone/clerk-auth";
 import { createRedisRateLimiter } from "../../../services/api-gateway/src/rate-limit.ts";
 import { createDriverResolver } from "../../../services/api-gateway/src/driver-resolver.ts";
 import { createUserResolver } from "../../../services/api-gateway/src/user-resolver.ts";
@@ -76,7 +76,7 @@ function startPaymentRelay() {
 }
 
 before(async () => {
-  db = await createTestDatabase("pay4", ["identity", "ride", "pricing", "payment"]);
+  db = await createTestDatabase("payments", ["identity", "ride", "pricing", "payment"]);
   await createTopics([
     [RIDES_TOPIC, 3],
     [`${RIDES_TOPIC}.dlq`, 3],
@@ -264,7 +264,7 @@ async function authorized(subject: string) {
   return booked;
 }
 
-/** Drives an authorized ride through a driver to the given point (what dispatch and the driver app do in Faz 5). */
+/** Drives an authorized ride through a driver to the given point (what dispatch and the driver app do). */
 async function driveTo(rideId: string, until: "DRIVER_ARRIVED" | "IN_PROGRESS" | "COMPLETED") {
   const driverId = randomUUID();
   const { offerId } = await rides.reserve(rideId, driverId, "it");
@@ -279,9 +279,9 @@ async function driveTo(rideId: string, until: "DRIVER_ARRIVED" | "IN_PROGRESS" |
 
 let capturedPayment: { paymentId: string; rideId: string; token: string; intentId: string; amount: number } | null = null;
 
-// --- 4A ---
+// --- booking and sessions ---
 
-test("4A: 100 concurrent bookings with one Idempotency-Key make one ride, one payment, one customer and one intent", async () => {
+test("100 concurrent bookings with one Idempotency-Key make one ride, one payment, one customer and one intent", async () => {
   const token = clerk.token("user_pay_race");
   const q = await quote(token);
   const intentsBefore = fake.created.intents;
@@ -324,7 +324,7 @@ test("4A: 100 concurrent bookings with one Idempotency-Key make one ride, one pa
   assert.equal(fake.created.customers - customersBefore, 1);
 });
 
-test("4A: no client fare or status authority, owner-only sessions, server-owned status", async () => {
+test("no client fare or status authority, owner-only sessions, server-owned status", async () => {
   const { token, rideId } = await bookWithIntent("user_pay_owner");
   const injected = await session(token, rideId, { amountMinor: 1, currency: "EUR", status: "paid", userId: randomUUID() });
   assert.equal(injected.status, 422);
@@ -344,9 +344,9 @@ test("4A: no client fare or status authority, owner-only sessions, server-owned 
   assert.equal(JSON.stringify(own.body).includes("pi_"), false, "no provider ids in public responses");
 });
 
-// --- 4B ---
+// --- webhooks, capture, recovery ---
 
-test("4B: webhooks: invalid signatures are never stored; a valid one is stored once and authorizes once; order and replays change nothing", async () => {
+test("webhooks: invalid signatures are never stored; a valid one is stored once and authorizes once; order and replays change nothing", async () => {
   const { token, rideId, payment, intentId } = await bookWithIntent("user_pay_webhook");
   fake.confirm(intentId, "authorize");
   const good = intentEvent("payment_intent.amount_capturable_updated", intentId);
@@ -402,7 +402,7 @@ test("4B: webhooks: invalid signatures are never stored; a valid one is stored o
   assert.deepEqual(await outboxTypes("payments", payment.id), ["PaymentAuthorized"]);
 });
 
-test("4B: Stripe accepted the create but the response was lost: the same key returns the same intent; a stale worker is fenced", async () => {
+test("Stripe accepted the create but the response was lost: the same key returns the same intent; a stale worker is fenced", async () => {
   const token = clerk.token("user_pay_crash");
   const intentsBefore = fake.created.intents;
   fake.fail("createIntent", "uncertain-after");
@@ -443,7 +443,7 @@ test("4B: Stripe accepted the create but the response was lost: the same key ret
   assert.ok(log.lines.some((line) => line.message.includes("lease lost")));
 });
 
-test("4B: no START without a valid authorization; capture only after COMPLETED, once, balanced in the ledger", async () => {
+test("no START without a valid authorization; capture only after COMPLETED, once, balanced in the ledger", async () => {
   // A ride whose payment was never authorized cannot start (fixture skips the payment for the search).
   const unpaid = await bookWithIntent("user_pay_unpaid");
   await db.admin.query("UPDATE rides.rides SET state = 'SEARCHING', version = version + 1 WHERE id = $1", [unpaid.rideId]);
@@ -503,7 +503,7 @@ test("4B: no START without a valid authorization; capture only after COMPLETED, 
   capturedPayment = { paymentId: payment.id, rideId, token, intentId, amount: row.amount };
 });
 
-test("4B: a failed capture leaves the ride COMPLETED, goes to review and never charges twice", async () => {
+test("a failed capture leaves the ride COMPLETED, goes to review and never charges twice", async () => {
   const { token, rideId, payment, intentId } = await authorized("user_pay_capture_fail");
   await driveTo(rideId, "IN_PROGRESS");
   fake.expire(intentId); // the authorization lapsed during the trip (no webhook seen yet)
@@ -523,7 +523,7 @@ test("4B: a failed capture leaves the ride COMPLETED, goes to review and never c
   assert.ok(review.some((item) => item.paymentId === payment.id && item.operations.some((op) => op.operation === "CAPTURE" && op.state === "REQUIRES_REVIEW")));
 });
 
-test("4B: holds are released: rider cancel, cancel before the intent exists, no driver found, payment window expiry", async () => {
+test("holds are released: rider cancel, cancel before the intent exists, no driver found, payment window expiry", async () => {
   const cancelsBefore = fake.created.cancels;
   const held = await authorized("user_pay_release");
   assert.equal((await cancel(held.token, held.rideId)).body.state, "CANCELLED");
@@ -545,7 +545,7 @@ test("4B: holds are released: rider cancel, cancel before the intent exists, no 
   assert.equal(fake.calls.createIntent ?? 0, createsBefore);
   assert.deepEqual((await operationsOf(closed.id)).map((op) => [op.operation, op.state, op.last_error]), [["AUTHORIZE", "FAILED", "cancelled_before_attempt"]]);
 
-  // No driver found (Faz 5 emits it): the saga releases the hold and the ride is cancelled by the system.
+  // No driver found: the saga releases the hold and the ride is cancelled by the system.
   const lonely = await authorized("user_pay_nodriver");
   const lonelyPayment = (await paymentRow(lonely.rideId))!;
   await withTransaction(db.pools.payment, (client) =>
@@ -578,7 +578,7 @@ test("4B: holds are released: rider cancel, cancel before the intent exists, no 
   assert.equal(fake.created.cancels - cancelsBefore, 3);
 });
 
-test("4B: a cancel racing the authorization releases the hold; nothing is captured", async () => {
+test("a cancel racing the authorization releases the hold; nothing is captured", async () => {
   const { token, rideId, intentId } = await bookWithIntent("user_pay_race_cancel");
   fake.confirm(intentId, "authorize");
   const capturesBefore = fake.created.captures;
@@ -590,7 +590,7 @@ test("4B: a cancel racing the authorization releases the hold; nothing is captur
   assert.equal(fake.created.captures, capturesBefore);
 });
 
-test("4B: refunds: operator partial refund once, over-refund rejected, dashboard refunds reconciled, ledger balanced", async () => {
+test("refunds: operator partial refund once, over-refund rejected, dashboard refunds reconciled, ledger balanced", async () => {
   assert.ok(capturedPayment, "runs after the capture test");
   const { paymentId, rideId, intentId, amount } = capturedPayment;
   const refund = await payments.requestRefund({ paymentId, amountMinor: 500, currency: "USD", reason: "late pickup", requestedBy: "it-operator" });
@@ -628,7 +628,7 @@ test("4B: refunds: operator partial refund once, over-refund rejected, dashboard
   assert.deepEqual((await outboxTypes("payments", paymentId)).filter((type) => type === "RefundSucceeded").length, 2);
 });
 
-test("4B: provider unreachable, database down, Kafka outage: no charge without a durable operation, events wait in the outbox", async () => {
+test("provider unreachable, database down, Kafka outage: no charge without a durable operation, events wait in the outbox", async () => {
   // Database down: the worker cannot claim, so it never calls the provider.
   const deadUrl = new URL(process.env.TEST_DATABASE_URL!);
   deadUrl.port = "1";
@@ -677,7 +677,7 @@ test("4B: provider unreachable, database down, Kafka outage: no charge without a
   await settle("eventual delivery", async () => (await rideOf(token, rideId)).state === "SEARCHING");
 });
 
-test("4B: past the provider's key window an unknown create is reconciled by search, never blindly created again", async () => {
+test("past the provider's key window an unknown create is reconciled by search, never blindly created again", async () => {
   const token = clerk.token("user_pay_window");
   fake.fail("createIntent", "uncertain-before");
   const { rideId } = (await book(token, (await quote(token)).quoteId)).body;
@@ -709,7 +709,7 @@ test("4B: past the provider's key window an unknown create is reconciled by sear
   assert.equal(fake.created.intents - intentsBefore, 1);
 });
 
-test("4B: poison events are quarantined: a malformed ride event, a payment event with a wrong amount", async () => {
+test("poison events are quarantined: a malformed ride event, a payment event with a wrong amount", async () => {
   const badRide = randomUUID();
   await withTransaction(db.pools.ride, (client) =>
     appendOutboxEvent(client, "rides", {

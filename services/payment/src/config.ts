@@ -8,9 +8,9 @@ export interface StripeConfig {
 }
 
 /**
- * Stripe settings. This phase runs in Stripe test mode only: a live secret
- * key stops the service at startup (live-mode guard), so it can never move
- * real money. Values are never logged; errors name the variable only.
+ * Stripe settings. Only Stripe test mode is supported: a live secret key stops
+ * the service at startup (live-mode guard), so it can never move real money.
+ * Values are never logged; errors name the variable only.
  */
 export function loadStripeConfig(env: Env): StripeConfig {
   const secretKey = readSecret(env, "STRIPE_SECRET_KEY") ?? null;

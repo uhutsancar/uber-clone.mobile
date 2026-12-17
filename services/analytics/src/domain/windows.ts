@@ -1,8 +1,7 @@
 /**
- * Event-time supply/demand of one window per H3 market cell and category
- * (docs/spec/06 §7.3). Demand counts distinct ride searches, never retries;
- * supply counts distinct drivers, never GPS messages: each driver once, in the
- * cell of its latest fix.
+ * Event-time supply/demand of one window per H3 market cell and category.
+ * Demand counts distinct ride searches, never retries; supply counts distinct
+ * drivers, never GPS messages: each driver once, in the cell of its latest fix.
  */
 export const DEFAULT_CATEGORY = "STANDARD";
 

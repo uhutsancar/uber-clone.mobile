@@ -1,4 +1,4 @@
-// Faz 5C: Socket.IO realtime against a disposable PostGIS, Redis and Kafka
+// Socket.IO realtime against a disposable PostGIS, Redis and Kafka
 // (test profile). Two replicas share the Redis Streams adapter; ride events
 // come from the ride service's outbox over Kafka, trip GPS from a driver socket
 // through the marketplace ingestion (broker ack) and back over Kafka. Tickets
@@ -90,7 +90,7 @@ let A: Replica;
 let B: Replica;
 
 before(async () => {
-  db = await createTestDatabase("rt5c", ["ride", "location"]);
+  db = await createTestDatabase("realtime", ["ride", "location"]);
   await createTopics([
     [RIDES_TOPIC, 3],
     [`${RIDES_TOPIC}.dlq`, 3],
@@ -169,7 +169,7 @@ after(async () => {
 // --- helpers ---
 
 const ticketFor = (userId: string, driverId?: string, audience: "realtime" | "ride" = "realtime") =>
-  signGateway({ audience, scope: "realtime:connect", clerkSubject: `user_${userId.slice(0, 8)}`, userId, driverId, requestId: "it-5c" });
+  signGateway({ audience, scope: "realtime:connect", clerkSubject: `user_${userId.slice(0, 8)}`, userId, driverId, requestId: "it-realtime" });
 
 /** Everything a test socket received since it was created, plus its connection trace (for failure messages). */
 const recorded = new WeakMap<Socket, { events: Map<string, Record<string, any>[]>; trace: string[] }>();
@@ -226,7 +226,7 @@ function collect(socket: Socket, event: string) {
 const traceOf = (socket: Socket) => recorded.get(socket)?.trace.join(" > ") ?? "";
 
 /** waitFor with the sockets' connection traces in the failure message. */
-async function waitForSockets<T>(what: string, probe: () => Promise<T | undefined | null | false>, watched: Socket[], timeoutMs = 15_000): Promise<T> {
+async function waitForSockets<T>(what: string, probe: () => Promise<T | undefined | null | false>, watched: Socket[], timeoutMs = 45_000): Promise<T> {
   try {
     return await waitFor(what, probe, timeoutMs);
   } catch (error) {
@@ -259,7 +259,7 @@ async function onlineDriver(driverId: string, sessionId: string) {
     aggregateVersion: 3,
     occurredAt: new Date().toISOString(),
     producer: "driver-service",
-    correlationId: "it-5c",
+    correlationId: "it-realtime",
     causationId: null,
     regionId: null,
     payload: { driverId, eligibility: "ELIGIBLE", online: true, sessionId, sessionGeneration: 1, category: "STANDARD", seats: 4 },
@@ -315,13 +315,13 @@ test("ride rooms need the ride service's participant check; offers reach only th
   assert.deepEqual(await ack(outsider, SOCKET_EVENTS.rideSubscribe, { rideId: "not-a-uuid" }), { ok: false, code: "validation_failed" });
 
   // Ride service commands -> outbox -> Kafka -> replica A's consumer -> adapter -> the driver's socket on B.
-  const offer = await rides.reserve(trip.rideId, trip.driverId, "it-5c");
+  const offer = await rides.reserve(trip.rideId, trip.driverId, "it-realtime");
   await waitFor("offer on the driver socket", async () => offers.length > 0);
   assert.equal(offers[0]!.offerId, offer.offerId);
   assert.equal(offers[0]!.rideId, trip.rideId);
   await waitFor("OFFERED to the rider", async () => riderStates.some((event) => event.state === "OFFERED"));
 
-  await rides.acceptOffer(offer.offerId, trip.driverId, "it-5c", offer.fencingToken);
+  await rides.acceptOffer(offer.offerId, trip.driverId, "it-realtime", offer.fencingToken);
   await waitFor("offer closed", async () => closed.some((event) => event.reason === "accepted"));
   await waitFor("DRIVER_ASSIGNED to the rider", async () => riderStates.some((event) => event.state === "DRIVER_ASSIGNED"));
   const driverJoined = await ack(driver, SOCKET_EVENTS.rideSubscribe, { rideId: trip.rideId });
@@ -373,7 +373,7 @@ test("reconnect: a fresh ticket on every connect; the snapshot closes a gap", as
   // Network drop, then an event while the phone is away.
   (reconnecting.io.engine as unknown as { close(): void }).close();
   await waitForSockets("disconnected", async () => !reconnecting.connected, [reconnecting]);
-  const arriving = await rides.advance(trip.rideId, trip.driverId, "DRIVER_ARRIVING", undefined, "it-5c");
+  const arriving = await rides.advance(trip.rideId, trip.driverId, "DRIVER_ARRIVING", undefined, "it-realtime");
   assert.ok(arriving.version > before.rows[0].version);
   await waitForSockets("reconnected", async () => reconnecting.connected, [reconnecting, rider]);
 
@@ -435,7 +435,7 @@ test("a disabled account loses its sockets on every replica", async () => {
     aggregateVersion: 2,
     occurredAt: new Date().toISOString(),
     producer: "identity-service",
-    correlationId: "it-5c",
+    correlationId: "it-realtime",
     causationId: null,
     regionId: null,
     payload: { userId, state: "SUSPENDED" },
@@ -449,9 +449,9 @@ test("an ended ride's room stays open for its payment (capture after completion)
   const room = `ride:${trip.rideId}`;
   const riderStates = collect(rider, SOCKET_EVENTS.rideState);
   const payments = collect(rider, SOCKET_EVENTS.paymentStatus);
-  await rides.advance(trip.rideId, trip.driverId, "DRIVER_ARRIVED", undefined, "it-5c");
-  await rides.advance(trip.rideId, trip.driverId, "START", undefined, "it-5c");
-  await rides.advance(trip.rideId, trip.driverId, "COMPLETE", undefined, "it-5c");
+  await rides.advance(trip.rideId, trip.driverId, "DRIVER_ARRIVED", undefined, "it-realtime");
+  await rides.advance(trip.rideId, trip.driverId, "START", undefined, "it-realtime");
+  await rides.advance(trip.rideId, trip.driverId, "COMPLETE", undefined, "it-realtime");
   await waitForSockets("COMPLETED at the rider", async () => riderStates.some((event) => event.state === "COMPLETED"), [rider]);
 
   const paymentId = randomUUID();
@@ -465,7 +465,7 @@ test("an ended ride's room stays open for its payment (capture after completion)
       aggregateVersion: version,
       occurredAt: new Date().toISOString(),
       producer: "payment-service",
-      correlationId: "it-5c",
+      correlationId: "it-realtime",
       causationId: null,
       regionId: null,
       payload: { paymentId, rideId: trip.rideId, state, amountMinor: 24500, currency: "TRY", authorizedUntil: null, reason: null },

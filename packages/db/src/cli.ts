@@ -61,11 +61,16 @@ async function main(): Promise<number> {
       return 0;
     }
     if (command === "logins") {
+      // Must cover replicas (and the surge of a rolling update) times DB_POOL_MAX of one service.
+      const connectionLimit = Number(process.env.DB_LOGIN_CONNECTION_LIMIT ?? "20");
+      if (!Number.isInteger(connectionLimit) || connectionLimit < 5 || connectionLimit > 500) {
+        throw new DbConfigError("DB_LOGIN_CONNECTION_LIMIT must be an integer between 5 and 500");
+      }
       let provisioned = 0;
       for (const service of Object.keys(SERVICE_LOGINS) as ServiceName[]) {
         const serviceUrl = readSecret(process.env, SERVICE_LOGINS[service].envName);
         if (!serviceUrl) continue;
-        const login = await provisionServiceLogin(client, service, serviceUrl, 20);
+        const login = await provisionServiceLogin(client, service, serviceUrl, connectionLimit);
         print({ msg: "service login ready", service, login, domainRole: SERVICE_LOGINS[service].domainRole });
         provisioned++;
       }

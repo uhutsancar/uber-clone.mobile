@@ -1,6 +1,6 @@
 /**
- * Operator commands for backend-managed driver onboarding (there is no
- * self-registration and no admin UI before Faz 7). Runs with the driver
+ * Operator commands for driver onboarding: there is no self-registration, and
+ * the operations console only approves drivers that exist. Runs with the driver
  * service's own database login:
  *
  *   docker compose run --rm driver node services/driver/src/cli.ts register \

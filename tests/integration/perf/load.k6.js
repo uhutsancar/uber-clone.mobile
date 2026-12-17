@@ -1,4 +1,4 @@
-// Faz 6C load profiles (docs/spec/06 §18.2) through the real gateway of the perf profile.
+// Load profiles through the real gateway of the perf profile.
 // Synthetic load, clearly labelled: user_perf_* accounts and the throwaway Clerk issuer of
 // perf-seed. Each online driver uploads one GPS fix every 4 s (driver app cadence 3-10 s);
 // the GPS arrival rate decides how many drivers are online, the rest go stale (offline).
@@ -144,7 +144,7 @@ export const options = {
   scenarios: PROFILES[PROFILE],
   discardResponseBodies: false,
   summaryTrendStats: ["avg", "med", "p(90)", "p(95)", "p(99)", "max"],
-  // SLO starting values of the spec; reported, not used to abort a run.
+  // SLO starting values; reported, not used to abort a run.
   thresholds: {
     "http_req_duration{endpoint:gps}": ["p(95)<250"],
     "http_req_duration{endpoint:nearby}": ["p(95)<150"],

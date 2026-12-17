@@ -1,4 +1,4 @@
-// `npm run perf:chaos`: failure tests of docs/spec/06 §18.2 on the isolated perf profile
+// `npm run perf:chaos`: failure tests on the isolated perf profile
 // (`npm run perf:up` first). k6 keeps a steady load (PROFILE=chaos) while this script stops
 // dependencies on a fixed schedule; the k6 probe logs one line per second, and the outage and
 // recovery of every step are read off that timeline. Disposable test containers only: the core

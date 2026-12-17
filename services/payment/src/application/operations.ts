@@ -33,14 +33,14 @@ const DEFER_MS = 5_000;
 const REFUND_POLL_MS = 60_000;
 
 /**
- * Executes durable provider operations (docs/spec/04 §8.3). TX1 (the saga
- * or an operator command) recorded the operation under its stable key. The
- * worker leases it, reads the stored request, calls Stripe outside any SQL
- * transaction with that key, then in TX2 re-locks payment and operation,
- * checks its lease token (a newer worker wins) and stores the canonical
- * result. An uncertain outcome becomes UNKNOWN and is retried with the same
- * key while the provider still remembers it; after that it is reconciled by
- * reading provider state, never by a blind new create or capture.
+ * Executes durable provider operations. TX1 (the saga or an operator command)
+ * recorded the operation under its stable key. The worker leases it, reads the
+ * stored request, calls Stripe outside any SQL transaction with that key, then
+ * in TX2 re-locks payment and operation, checks its lease token (a newer worker
+ * wins) and stores the canonical result. An uncertain outcome becomes UNKNOWN
+ * and is retried with the same key while the provider still remembers it; after
+ * that it is reconciled by reading provider state, never by a blind new create
+ * or capture.
  */
 export function createOperationWorker(options: OperationWorkerOptions) {
   const { pool, provider, log } = options;

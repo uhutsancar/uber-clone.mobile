@@ -1,8 +1,8 @@
+import { createClerkVerifier } from "@uber-clone/clerk-auth";
 import { createInternalTokenSigner, startService } from "@uber-clone/service-kit";
 import { Redis } from "ioredis";
 
 import { buildGateway } from "./app.ts";
-import { createClerkVerifier } from "./clerk-auth.ts";
 import { loadGatewayConfig } from "./config.ts";
 import { createDriverResolver } from "./driver-resolver.ts";
 import { createRedisRateLimiter } from "./rate-limit.ts";

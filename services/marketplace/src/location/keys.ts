@@ -1,7 +1,7 @@
 /*
- * Redis layout of the live index (docs/spec/05a §5.2). One shard per service
- * region to start ("bursa-0"); every key of a shard carries its hash tag, so a
- * Lua script touches one cluster slot. Nothing here is atomic across shards.
+ * Redis layout of the live index. One shard per service region ("bursa-0");
+ * every key of a shard carries its hash tag, so a Lua script touches one
+ * cluster slot. Nothing here is atomic across shards.
  */
 
 export const shardOf = (regionId: string) => `${regionId}-0`;

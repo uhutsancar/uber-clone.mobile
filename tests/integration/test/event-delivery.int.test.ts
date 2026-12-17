@@ -1,4 +1,4 @@
-// Faz 3C: transactional outbox relay and inbox consumer against a real Kafka
+// Transactional outbox relay and inbox consumer against a real Kafka
 // broker (test profile) and a disposable PostGIS. Delivery is at least once;
 // these tests show effects are applied once per consumer, per-aggregate order
 // holds across relay processes, and failures are retried or quarantined.
@@ -22,7 +22,7 @@ let drivers: DriverService;
 const consumers: InboxConsumer[] = [];
 
 before(async () => {
-  db = await createTestDatabase("core3c", ["identity", "driver"]);
+  db = await createTestDatabase("delivery", ["identity", "driver"]);
   drivers = createDriverService(db.pools.driver);
   await createTopics([
     [IDENTITY_TOPIC, 3],
@@ -128,7 +128,7 @@ test("relay crash after the broker ack: the event is published twice with one ev
   const group = `fleet.identity.crash-ack.${run}`;
   const { consumer, applied } = identityConsumer(group);
   void consumer.start();
-  await waitFor("the group to consume both copies", async () => (await groupCaughtUp(group, IDENTITY_TOPIC)) && applied.includes(eventId), 60_000);
+  await waitFor("the group to consume both copies", async () => (await groupCaughtUp(group, IDENTITY_TOPIC)) && applied.includes(eventId));
   assert.equal(applied.filter((id) => id === eventId).length, 1);
   assert.deepEqual(await driverRow(driverId), { online: false, version: 3, seen: 1_000 });
   const caused = await offlineEvents(driverId);
@@ -166,7 +166,7 @@ test("consumer crash after its DB commit but before the offset commit: the redel
 
   const second = identityConsumer(group);
   void second.consumer.start();
-  await waitFor("the restarted group to catch up", () => groupCaughtUp(group, IDENTITY_TOPIC), 60_000);
+  await waitFor("the restarted group to catch up", () => groupCaughtUp(group, IDENTITY_TOPIC));
   assert.equal(second.applied.includes(eventId), false, "redelivered event recognised by the inbox");
   const inbox = await db.admin.query("SELECT count(*)::int AS n FROM fleet.processed_events WHERE consumer_name = $1 AND event_id = $2", [group, eventId]);
   assert.equal(inbox.rows[0].n, 1);
@@ -215,7 +215,7 @@ test("malformed, unknown and invalid events go to the DLQ with a reason; valid o
   const group = `fleet.identity.dlq.${run}`;
   const { consumer, applied } = identityConsumer(group);
   void consumer.start();
-  await waitFor("the group to catch up", async () => (await groupCaughtUp(group, IDENTITY_TOPIC)) && applied.includes(validId), 60_000);
+  await waitFor("the group to catch up", async () => (await groupCaughtUp(group, IDENTITY_TOPIC)) && applied.includes(validId));
 
   const keys = new Set([...Object.values(bad), wrongPayloadUser]);
   const dlq = (await readTopic(DLQ_TOPIC, (read) => read.filter((message) => keys.has(message.key!) && message.headers["dlq-consumer"] === group).length >= 5))
@@ -247,12 +247,12 @@ test("a transient database failure is retried on the same message, without skipp
   const group = `fleet.identity.retry.${run}`;
   const { consumer, applied } = identityConsumer(group, log);
   void consumer.start();
-  await waitFor("a failed attempt", async () => lines.some((line) => line.message === "event processing failed; retrying"), 30_000);
+  await waitFor("a failed attempt", async () => lines.some((line) => line.message === "event processing failed; retrying"));
   await blocker.query("ROLLBACK");
   blocker.release();
 
-  await waitFor("the event to be applied", async () => applied.includes(eventId), 30_000);
-  await waitFor("the group to catch up", () => groupCaughtUp(group, IDENTITY_TOPIC), 30_000);
+  await waitFor("the event to be applied", async () => applied.includes(eventId));
+  await waitFor("the group to catch up", () => groupCaughtUp(group, IDENTITY_TOPIC));
   assert.equal(applied.filter((id) => id === eventId).length, 1);
   assert.equal((await driverRow(driverId)).online, false);
 });

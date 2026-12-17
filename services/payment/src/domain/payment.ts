@@ -10,9 +10,9 @@ export type OperationState = "PENDING" | "UNKNOWN" | "SUCCEEDED" | "FAILED" | "R
 export const OPEN_OPERATION_STATES: readonly OperationState[] = ["PENDING", "UNKNOWN", "REQUIRES_REVIEW"];
 
 /*
- * Stable provider idempotency keys, derived from the business operation
- * (docs/spec/04 §8.2 level 3). A retry always sends the same key and the same
- * stored request; a new key is never minted for an unresolved outcome.
+ * Stable provider idempotency keys, derived from the business operation. A
+ * retry always sends the same key and the same stored request; a new key is
+ * never minted for an unresolved outcome.
  */
 export const operationKey = {
   intent: (paymentId: string, attempt: number) => `payment:${paymentId}:intent:${attempt}`,
@@ -144,9 +144,9 @@ export interface ExpectedIntent {
 }
 
 /**
- * Validates a provider object against the payment it claims to belong to:
- * id, internal metadata, amount, currency, test mode and manual capture
- * (docs/spec/04 §8.1). Returns the first mismatch, or null.
+ * Validates a provider object against the payment it claims to belong to: id,
+ * internal metadata, amount, currency, test mode and manual capture. Returns
+ * the first mismatch, or null.
  */
 export function intentMismatch(expected: ExpectedIntent, intent: IntentSnapshot): string | null {
   if (expected.intentId !== null && intent.id !== expected.intentId) return "intent_id";

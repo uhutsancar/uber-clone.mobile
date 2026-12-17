@@ -144,6 +144,7 @@ Each service is its own Docker image with its own database schema, its own least
 | [`marketplace`](services/marketplace) | `location`, `dispatch` | GPS ingestion, live Redis GEO index, nearby search, dispatch jobs and driver scoring |
 | [`realtime`](services/realtime) | — | Socket.IO with Redis Streams adapter. User, driver and ride rooms fed from Kafka |
 | [`analytics`](services/analytics) | — | Event-time demand and supply windows per H3 cell, surge multipliers |
+| [`admin`](services/admin) | `admin` | Internal operator console: ride and payment status, review queue, refunds, driver approval, data export, append-only audit log |
 
 Shared code lives in a few small packages: [`contracts`](packages/contracts) (zod schemas used by both apps and services), [`api-client`](packages/api-client), [`db`](packages/db), [`kafka`](packages/kafka), [`geo`](packages/geo), [`service-kit`](packages/service-kit) and [`telemetry`](packages/telemetry).
 
@@ -343,7 +344,7 @@ The measured bottleneck is the gateway: one 1-vCPU replica saturates at about 14
 | **Backend** | Node.js 26 running TypeScript natively · Fastify 5 · zod 4 · Ed25519 service tokens |
 | **Messaging** | Apache Kafka 4.3 (KRaft) via `@confluentinc/kafka-javascript` (librdkafka) |
 | **Hot state** | Redis 8.12: GEO, Lua scripts, ACLs, AOF, Streams adapter for Socket.IO |
-| **Database** | PostgreSQL 18 (`uuidv7()`) + PostGIS · 19 forward-only SQL migrations with checksums and advisory locks |
+| **Database** | PostgreSQL 18 (`uuidv7()`) + PostGIS · 21 forward-only SQL migrations with checksums and advisory locks |
 | **Geo** | Google S2 · Uber H3 · Google Routes API · Google Places |
 | **Observability** | OpenTelemetry SDK and Collector · Prometheus · Grafana · Tempo · Loki |
 | **Testing** | `node:test` · k6 · promtool · disposable PostGIS, Redis and Kafka containers |
@@ -367,7 +368,8 @@ The measured bottleneck is the gateway: one 1-vCPU replica saturates at about 14
 │   ├── payment/              Stripe adapter, saga, webhooks, ledger
 │   ├── marketplace/          GPS ingestion, live geo index, dispatch
 │   ├── realtime/             Socket.IO fanout
-│   └── analytics/            Demand and supply windows, surge
+│   ├── analytics/            Demand and supply windows, surge
+│   └── admin/                Operator console with roles, MFA and audit log
 ├── packages/
 │   ├── contracts/            zod schemas shared by apps and services
 │   ├── api-client/           Typed, validated HTTP client for the apps
@@ -375,8 +377,9 @@ The measured bottleneck is the gateway: one 1-vCPU replica saturates at about 14
 │   ├── kafka/                Outbox relay, inbox consumer, DLQ, stream consumer
 │   ├── geo/                  S2 and H3 helpers
 │   ├── service-kit/          HTTP defaults, internal tokens, env parsing
+│   ├── clerk-auth/           Clerk session verification for the edge services
 │   └── telemetry/            OpenTelemetry bootstrap
-├── infra/                    Dockerfiles, Kafka topics, Redis config, observability, scripts
+├── infra/                    Dockerfiles, Kafka topics, Redis config, observability, Helm chart, runbook, scripts
 ├── tests/integration/        Cross-service, Stripe, restart, perf and chaos suites
 ├── tools/infra-smoke/        Kafka and Redis smoke check
 └── compose.yaml              Every container, grouped by profile
@@ -457,6 +460,12 @@ docker compose run --rm driver node services/driver/src/cli.ts eligibility \
   --driver-id <driver-uuid> --set ELIGIBLE
 ```
 
+Approval also works in the operator console at http://localhost:8088. It needs a Clerk account with a second factor and an operator record:
+
+```bash
+npm run admin:operators -- grant --subject user_... --name "Your name" --role ADMIN
+```
+
 ### Sandbox: the full flow without your own database
 
 ```bash
@@ -475,6 +484,7 @@ The sandbox still uses real Clerk verification and real Stripe test mode, and St
 | URL | What |
 |---|---|
 | http://localhost:8080/v1/openapi.json | API gateway OpenAPI document |
+| http://localhost:8088 | Operator console |
 | http://localhost:8085 | Kafka UI (read-only): topics, consumer groups, lag |
 | http://localhost:5540 | Redis Insight: GEO keys, TTLs, streams |
 | http://localhost:3030 | Grafana (after `npm run ops:up`) |
@@ -488,17 +498,21 @@ The sandbox still uses real Clerk verification and real Stripe test mode, and St
 |---|---|
 | `npm run test:packages` | Contract, API client and app unit tests on the host |
 | `npm run mobile:lint` · `mobile:typecheck` | Rider app lint and type check (`driver:*` for the driver app) |
-| `npm run test:services` | Type checks plus 128 unit and integration tests for every service, against disposable PostGIS, Redis and Kafka. Containers are removed afterwards |
+| `npm run test:services` | Type checks plus 143 unit and integration tests for every service, against disposable PostGIS, Redis and Kafka. Containers are removed afterwards |
 | `npm run test:db` | Migration and schema tests on a throwaway PostGIS |
 | `npm run test:stripe-sandbox` | Payment flows against real Stripe test mode |
 | `npm run test:kafka-restart` | Outbox and consumers across a broker restart |
 | `npm run infra:smoke` | Topic contracts, produce and consume, Redis ACL, GEO and TTL |
 | `npm run ops:test-rules` | `promtool` unit tests for the alert rules |
+| `npm run security:scan` | Secrets in files and history, dependency advisories, licenses, SBOMs, container and deployment configuration |
+| `npm run deploy:check` | Lints and renders the Helm chart and validates it against the Kubernetes schemas |
 | `npm run perf:up` → `perf:k6 -- smoke` | Load profiles (`smoke`, `ramp`, `spike`, `soak`) on an isolated stack |
 | `npm run perf:bench` | 100K-driver nearby search benchmark |
 | `npm run perf:chaos` | Stops and restarts dependencies under steady load |
 
 The integration suites cover the cases that usually break: 100 riders competing for one driver, racing payment confirmations, duplicate webhooks, expired offers, replayed Kafka events and rebuilding the live index.
+
+Deployment is a template that has not been used yet: see the [Helm chart and release guide](infra/deploy/README.md) and the [operations runbook](infra/RUNBOOK.md).
 
 ---
 
@@ -508,7 +522,7 @@ The integration suites cover the cases that usually break: 100 riders competing 
 - **Background GPS** needs a development or store build. In Expo Go the driver app shares location only in the foreground, and the app says so on screen.
 - **Quotes need a Google Routes key.** Without one, `POST /v1/quotes` returns `503`. This is deliberate: the app never shows a made-up route or fare.
 - **Single-node Kafka and Redis** in Compose are for development. A high-availability claim would need a multi-node deployment and its own tests.
-- **Not built yet:** push notifications, an operator admin UI, multiple ride categories in the product (the backend supports them, the app offers STANDARD).
+- **Not built yet:** push notifications, multiple ride categories in the product (the backend supports them, the app offers STANDARD).
 - The analytics worker can crash in the native Kafka client while the broker reconnects. It restarts on its own and its state rebuild is crash-safe, but the root cause is still open.
 
 ---

@@ -1,5 +1,5 @@
 /*
- * Pure candidate ranking (docs/spec/05b §6.1 step 6). Lower cost is better:
+ * Pure candidate ranking. Lower cost is better:
  *   0.65 * etaNorm + 0.15 * distanceNorm + 0.10 * idlePenalty + 0.10 * reliabilityPenalty
  * Every term is clamped to [0, 1]. Only operational signals are used (no
  * personal or protected attributes). Ties: longer idle first, then driver id.

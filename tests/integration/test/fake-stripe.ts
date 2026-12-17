@@ -1,4 +1,4 @@
-// A controlled PaymentProvider for the Faz 4 integration tests (test code only,
+// A controlled PaymentProvider for the integration tests (test code only,
 // never imported by a service). It keeps Stripe's idempotency semantics: the
 // same key with the same parameters returns the first result, the same key
 // with other parameters is a conflict, and an effect happens once per key.

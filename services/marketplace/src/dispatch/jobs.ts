@@ -1,5 +1,6 @@
 import { metrics } from "@opentelemetry/api";
 import type { EventEnvelope } from "@uber-clone/contracts";
+import type { RetentionTask } from "@uber-clone/db";
 import { PermanentEventError } from "@uber-clone/kafka";
 import type pg from "pg";
 import { z } from "zod";
@@ -165,3 +166,13 @@ export async function markFinished(pool: pg.Pool, job: ClaimedJob, state: "ASSIG
     [job.rideId, job.leaseToken, state, error?.slice(0, 200) ?? null],
   );
 }
+
+/** A finished dispatch job still holds the exact pickup. */
+export const DISPATCH_RETENTION: RetentionTask[] = [
+  {
+    name: "finished dispatch jobs",
+    sql: `DELETE FROM dispatch.dispatch_jobs WHERE ride_id IN (
+            SELECT ride_id FROM dispatch.dispatch_jobs
+            WHERE state IN ('ASSIGNED','EXHAUSTED','CANCELED') AND updated_at < now() - interval '7 days' LIMIT $1)`,
+  },
+];

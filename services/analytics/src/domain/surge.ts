@@ -1,7 +1,7 @@
 /**
- * Bounded surge policy (docs/spec/06 §7.3), sandbox numbers. Multipliers are
- * integers in thousandths (1250 = x1.25) so every replica computes the same
- * value. A changed parameter set gets a new version; each quote names it.
+ * Bounded surge policy, sandbox numbers. Multipliers are integers in
+ * thousandths (1250 = x1.25) so every replica computes the same value. A
+ * changed parameter set gets a new version; each quote names it.
  *
  *   ratio = (demand + prior) / (supply + prior)
  *   raw   = 1 + alpha * max(0, ratio - 1)

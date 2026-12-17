@@ -1,4 +1,4 @@
-// Perf profile only (`npm run perf:up`, docs/spec/06 §18.2): prepares an isolated load
+// Perf profile only (`npm run perf:up`): prepares an isolated load
 // environment on the disposable test PostGIS/Redis/Kafka and exits. Synthetic load
 // fixtures, clearly labelled: accounts are named user_perf_*, plates "perf-fixture",
 // and the Clerk issuer is a throwaway RSA key of this run (https://clerk.perf.test),

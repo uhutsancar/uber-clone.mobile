@@ -13,17 +13,25 @@ FROM ${NODE_IMAGE} AS manifests
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY apps/passenger-mobile/package.json apps/passenger-mobile/
+COPY apps/driver-mobile/package.json apps/driver-mobile/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/api-client/package.json packages/api-client/
 COPY packages/db/package.json packages/db/
 COPY packages/service-kit/package.json packages/service-kit/
+COPY packages/clerk-auth/package.json packages/clerk-auth/
+COPY packages/kafka/package.json packages/kafka/
+COPY packages/geo/package.json packages/geo/
+COPY packages/telemetry/package.json packages/telemetry/
 COPY services/api-gateway/package.json services/api-gateway/
 COPY services/identity/package.json services/identity/
 COPY services/driver/package.json services/driver/
 COPY services/routing-pricing/package.json services/routing-pricing/
 COPY services/ride/package.json services/ride/
 COPY services/payment/package.json services/payment/
-COPY packages/kafka/package.json packages/kafka/
+COPY services/marketplace/package.json services/marketplace/
+COPY services/realtime/package.json services/realtime/
+COPY services/analytics/package.json services/analytics/
+COPY services/admin/package.json services/admin/
 COPY tools/infra-smoke/package.json tools/infra-smoke/
 COPY tests/integration/package.json tests/integration/
 
@@ -42,6 +50,9 @@ RUN npm ci --workspace @uber-clone/infra-smoke --include-workspace-root=false --
  && mkdir -p tools/infra-smoke/node_modules
 
 FROM ${NODE_IMAGE} AS migration
+# Debian security fixes newer than the pinned base image; npm is only needed to build.
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/* \
+ /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=db-deps /app/node_modules ./node_modules

@@ -1,4 +1,4 @@
-// Faz 3B: quotes (routing-pricing), rides and the ride state machine (ride),
+// Quotes (routing-pricing), rides and the ride state machine (ride),
 // through the gateway over real HTTP, on a disposable PostGIS + Redis. The
 // Google route provider is replaced by a test provider (test profile only).
 import assert from "node:assert/strict";
@@ -17,7 +17,7 @@ import type { FastifyInstance } from "fastify";
 import { Redis } from "ioredis";
 
 import { buildGateway } from "../../../services/api-gateway/src/app.ts";
-import { createClerkVerifier } from "../../../services/api-gateway/src/clerk-auth.ts";
+import { createClerkVerifier } from "@uber-clone/clerk-auth";
 import { createRedisRateLimiter } from "../../../services/api-gateway/src/rate-limit.ts";
 import { createDriverResolver } from "../../../services/api-gateway/src/driver-resolver.ts";
 import { createUserResolver } from "../../../services/api-gateway/src/user-resolver.ts";
@@ -58,7 +58,7 @@ let rideUrl = "";
 let pricingUrl = "";
 
 before(async () => {
-  db = await createTestDatabase("core3b", ["identity", "ride", "pricing"]);
+  db = await createTestDatabase("rides", ["identity", "ride", "pricing"]);
   redis = new Redis({ host: process.env.TEST_REDIS_HOST ?? "test-redis", password: process.env.TEST_REDIS_PASSWORD ?? "test", maxRetriesPerRequest: 1 });
   const publicJwk = JSON.stringify(internalKeys.publicKey.export({ format: "jwk" }));
   signInternal = await createInternalTokenSigner(JSON.stringify(internalKeys.privateKey.export({ format: "jwk" })));
@@ -285,7 +285,7 @@ test("dispatch commands: one active assignment per driver, fenced offers, and th
   const [riderA, riderB] = [clerk.token("user_dispatch_a"), clerk.token("user_dispatch_b")];
   const rideA = await newRide(riderA);
   const rideB = await newRide(riderB);
-  // The payment saga (AWAITING_PAYMENT -> SEARCHING with an AUTHORIZED projection) is covered by the Faz 4
+  // The payment saga (AWAITING_PAYMENT -> SEARCHING with an AUTHORIZED projection) is covered by the
   // payment tests; a fixture stands in for it here.
   await db.admin.query(
     `UPDATE rides.rides SET state = 'SEARCHING', version = version + 1,

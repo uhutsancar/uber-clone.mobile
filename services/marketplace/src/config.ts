@@ -2,10 +2,7 @@ import { intFromEnv } from "@uber-clone/service-kit";
 
 type Env = Record<string, string | undefined>;
 
-/**
- * Tunables of the live index, nearby search and dispatch (docs/spec/05a §5.1,
- * §5.5, 05b §6.1). Starting values from the spec; change them with field data.
- */
+/** Tunables of the live index, nearby search and dispatch. Starting values: change them with field data. */
 export interface MarketplaceConfig {
   gps: {
     /** A fix observed further in the future than this is refused (device clock drift). */
@@ -61,7 +58,7 @@ export interface MarketplaceConfig {
 
 export function loadMarketplaceConfig(env: Env): MarketplaceConfig {
   // 500 m first: in dense areas GEOSEARCH cost grows with the members inside the radius
-  // (100K-driver benchmark, docs/PROGRESS.md Faz 6C: -40% Redis time per call, same results).
+  // (100K-driver benchmark, `npm run perf:bench`: -40% Redis time per call, same results).
   const radii = (env.NEARBY_RADII_M ?? "500,1000,2000,4000,8000").split(",").map((value) => Number(value.trim()));
   if (radii.length === 0 || radii.length > 5 || radii.some((value, index) => !Number.isInteger(value) || value < 100 || value > 20_000 || (index > 0 && value <= radii[index - 1]!))) {
     throw new Error("NEARBY_RADII_M must be 1-5 increasing integers between 100 and 20000 (metres)");

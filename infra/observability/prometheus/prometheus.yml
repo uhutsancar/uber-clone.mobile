@@ -1,4 +1,4 @@
-# Faz 6B Prometheus. Scrape targets live on the internal telemetry network only.
+# Scrape targets live on the internal telemetry network only.
 global:
   scrape_interval: 15s
   evaluation_interval: 15s

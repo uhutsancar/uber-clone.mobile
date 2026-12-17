@@ -1,9 +1,9 @@
 export {
   backoffMs,
   createKafka,
+  createKafkaFromEnv,
   createProducer,
   describeError,
-  kafkaBrokersFromEnv,
 } from "./client.ts";
 export type { Consumer, KafkaClient, Logger, Producer } from "./client.ts";
 export { createInboxConsumer, PermanentEventError } from "./inbox-consumer.ts";

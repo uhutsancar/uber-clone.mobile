@@ -1,4 +1,8 @@
+import { readFileSync } from "node:fs";
+import { rootCertificates } from "node:tls";
+
 import kafkaPackage from "@confluentinc/kafka-javascript";
+import { readSecret } from "@uber-clone/db";
 
 const { Kafka, logLevel } = kafkaPackage.KafkaJS;
 
@@ -13,19 +17,54 @@ export interface Logger {
   error(details: object, message: string): void;
 }
 
-export function kafkaBrokersFromEnv(env: Record<string, string | undefined>): string[] {
-  const brokers = (env.KAFKA_BROKERS ?? "").split(",").map((broker) => broker.trim()).filter(Boolean);
-  if (brokers.length === 0) throw new Error("KAFKA_BROKERS must list at least one broker (host:port)");
-  return brokers;
+interface KafkaSecurity {
+  /** PEM certificates the brokers are verified against. */
+  ca: string;
+  sasl?: { mechanism: "scram-sha-256" | "scram-sha-512" | "plain"; username: string; password: string };
+}
+/**
+ * A consumer that subscribes before the broker knows a new topic gets no partition until the
+ * next metadata refresh. The client's default of 5 minutes would leave it silent that long.
+ */
+const METADATA_REFRESH = { "topic.metadata.refresh.interval.ms": 30_000 };
+const SASL_MECHANISMS = ["scram-sha-256", "scram-sha-512", "plain"] as const;
+
+export function createKafka(brokers: string[], clientId: string, security?: KafkaSecurity): KafkaClient {
+  const common = { brokers, clientId, logLevel: logLevel.WARN };
+  if (!security) return new Kafka({ kafkaJS: common, ...METADATA_REFRESH });
+  // The client fails on a sasl key that is present but undefined.
+  const sasl = security.sasl ? { sasl: security.sasl } : {};
+  return new Kafka({ kafkaJS: { ...common, ssl: true, ...sasl }, "ssl.ca.pem": security.ca, ...METADATA_REFRESH });
 }
 
-export function createKafka(brokers: string[], clientId: string): KafkaClient {
-  return new Kafka({ kafkaJS: { brokers, clientId, logLevel: logLevel.WARN } });
+/**
+ * KAFKA_BROKERS, plus KAFKA_TLS=true and KAFKA_SASL_USERNAME/PASSWORD (optional
+ * KAFKA_SASL_MECHANISM) for a managed cluster. Credentials are refused without TLS.
+ * Brokers are verified against Node's bundled public CAs (the slim image has no
+ * system store) or, for a private CA, the file in KAFKA_CA_FILE.
+ */
+export function createKafkaFromEnv(env: Record<string, string | undefined>, clientId: string): KafkaClient {
+  const brokers = (env.KAFKA_BROKERS ?? "").split(",").map((broker) => broker.trim()).filter(Boolean);
+  if (brokers.length === 0) throw new Error("KAFKA_BROKERS must list at least one broker (host:port)");
+  const username = env.KAFKA_SASL_USERNAME?.trim();
+  if (env.KAFKA_TLS?.trim() !== "true") {
+    if (username) throw new Error("KAFKA_SASL_USERNAME needs KAFKA_TLS=true");
+    return createKafka(brokers, clientId);
+  }
+  const caFile = env.KAFKA_CA_FILE?.trim();
+  const ca = caFile ? readFileSync(caFile, "utf8") : rootCertificates.join("\n");
+  if (!username) return createKafka(brokers, clientId, { ca });
+  const password = readSecret(env, "KAFKA_SASL_PASSWORD");
+  if (!password) throw new Error("KAFKA_SASL_PASSWORD (or KAFKA_SASL_PASSWORD_FILE) is not set");
+  const requested = env.KAFKA_SASL_MECHANISM?.trim().toLowerCase() || "scram-sha-512";
+  const mechanism = SASL_MECHANISMS.find((name) => name === requested);
+  if (!mechanism) throw new Error(`KAFKA_SASL_MECHANISM must be one of ${SASL_MECHANISMS.join(", ")}`);
+  return createKafka(brokers, clientId, { ca, sasl: { mechanism, username, password } });
 }
 
 /**
  * acks=all with idempotence: the broker drops producer retries and keeps the
- * per-partition order (docs/spec/03 §9.1). A send gives up after 15 s by default,
+ * per-partition order. A send gives up after 15 s by default,
  * well inside the outbox lease, so a relay never waits on a dead broker for
  * minutes; a request path that answers its caller passes a shorter budget.
  */

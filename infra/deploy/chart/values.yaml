@@ -1,0 +1,192 @@
+# Defaults for every environment. An environment sets the empty values
+# (values.example.yaml shows a complete set); a render fails while a required one is missing.
+
+environment: production
+region: ""
+
+image:
+  # Registry and path in front of the service name, e.g. <account>.dkr.ecr.<region>.amazonaws.com/uber-clone
+  repository: ""
+  # Immutable tag: the git commit the images were built from.
+  tag: ""
+  # Optional sha256 digest per image (the release workflow prints them); wins over the tag.
+  digests: {}
+  pullSecrets: []
+
+# Secrets never pass through Helm. Each service mounts the Kubernetes Secret
+# <release>-<service>, whose keys are the names under services.<name>.secrets;
+# External Secrets or the Secrets Store CSI driver creates it from the secret manager.
+
+postgres:
+  # ConfigMap with the server CA certificate under the key db-ca.pem (TLS is always verify-full).
+  caConfigMap: ""
+  # DB_LOGIN_CONNECTION_LIMIT used with `logins`; replicas x poolMax is checked against it.
+  loginConnectionLimit: 60
+  # Networks the database, broker and Redis are reachable on (NetworkPolicy egress).
+  cidrs: []
+  port: 5432
+
+kafka:
+  brokers: ""
+  tls: true
+  # Optional SASL user; its password is the secret key KAFKA_SASL_PASSWORD of every Kafka client.
+  saslUsername: ""
+  saslMechanism: scram-sha-512
+  cidrs: []
+  port: 9096
+
+redis:
+  host: ""
+  username: app
+  tls: true
+  cidrs: []
+  port: 6379
+
+clerk:
+  issuer: ""
+  authorizedParties: ""
+
+telemetry:
+  # OTLP/HTTP endpoint of the collector; empty turns telemetry off.
+  endpoint: ""
+  traceRatio: "0.05"
+  # NetworkPolicy peers of the collector.
+  to: []
+  port: 4318
+
+ingress:
+  enabled: true
+  className: alb
+  annotations: {}
+  apiHost: ""
+  realtimeHost: ""
+  # Empty when the load balancer holds the certificate (ACM).
+  tlsSecretName: ""
+  # NetworkPolicy peers allowed to reach the gateway and realtime (load balancer subnets or the ingress controller).
+  from: []
+  # The same load balancer addresses as IPs/CIDRs: only behind them is x-forwarded-for believed.
+  trustedProxies: ""
+
+admin:
+  # NetworkPolicy peers allowed to reach the operator console (VPN or SSO proxy). It never has an ingress.
+  from: []
+
+dns:
+  # NetworkPolicy peers of the cluster DNS.
+  to:
+    - namespaceSelector:
+        matchLabels: { kubernetes.io/metadata.name: kube-system }
+
+migration:
+  enabled: true
+
+# Per service:
+#   calls      services it may reach (URL variables and network policies follow from this list)
+#   uses       postgres | kafka | redis | clerk | internet (HTTPS to a provider). Clerk sessions are
+#              verified offline with CLERK_JWT_KEY; with CLERK_SECRET_KEY instead, add internet.
+#   secrets    keys of its Secret, exposed as <KEY>_FILE
+#   env        plain settings
+#   metrics    extra HPA metrics (autoscaling/v2), e.g. Kafka lag or open sockets from a metrics adapter
+services:
+  api-gateway:
+    port: 8080
+    calls: [identity, driver, ride, routing-pricing, payment, marketplace]
+    uses: [redis, clerk]
+    secrets: [INTERNAL_TOKEN_PRIVATE_JWK, REDIS_PASSWORD, CLERK_JWT_KEY]
+    replicas: { min: 3, max: 12 }
+    cpuTarget: 65
+  identity:
+    port: 8081
+    calls: []
+    uses: [postgres, kafka]
+    poolMax: 8
+    secrets: [DATABASE_URL, INTERNAL_TOKEN_PUBLIC_JWK, ADMIN_SERVICE_PUBLIC_JWK, CLERK_WEBHOOK_SIGNING_SECRET]
+    replicas: { min: 2, max: 4 }
+  driver:
+    port: 8082
+    calls: []
+    uses: [postgres, kafka]
+    poolMax: 8
+    secrets: [DATABASE_URL, INTERNAL_TOKEN_PUBLIC_JWK, ADMIN_SERVICE_PUBLIC_JWK]
+    replicas: { min: 2, max: 4 }
+  routing-pricing:
+    port: 8083
+    calls: []
+    uses: [postgres, kafka, redis, internet]
+    poolMax: 6
+    secrets:
+      - DATABASE_URL
+      - INTERNAL_TOKEN_PUBLIC_JWK
+      - ADMIN_SERVICE_PUBLIC_JWK
+      - MARKETPLACE_SERVICE_PUBLIC_JWK
+      - GOOGLE_ROUTES_API_KEY
+      - REDIS_PASSWORD
+    replicas: { min: 2, max: 6 }
+  ride:
+    port: 8084
+    calls: [routing-pricing]
+    uses: [postgres, kafka]
+    poolMax: 8
+    secrets:
+      - DATABASE_URL
+      - INTERNAL_TOKEN_PUBLIC_JWK
+      - ADMIN_SERVICE_PUBLIC_JWK
+      - MARKETPLACE_SERVICE_PUBLIC_JWK
+      - REALTIME_SERVICE_PUBLIC_JWK
+    replicas: { min: 3, max: 6 }
+  marketplace:
+    port: 8085
+    calls: [ride, routing-pricing]
+    uses: [postgres, kafka, redis]
+    poolMax: 5
+    memory: 512Mi
+    secrets:
+      - LOCATION_DATABASE_URL
+      - DISPATCH_DATABASE_URL
+      - INTERNAL_TOKEN_PUBLIC_JWK
+      - ADMIN_SERVICE_PUBLIC_JWK
+      - MARKETPLACE_SERVICE_PRIVATE_JWK
+      - REALTIME_SERVICE_PUBLIC_JWK
+      - REDIS_PASSWORD
+    # More than 12 replicas add nothing to GPS ingestion: location.gps.v1 has 12 partitions.
+    replicas: { min: 3, max: 10 }
+  payment:
+    port: 8086
+    calls: []
+    uses: [postgres, kafka, internet]
+    poolMax: 8
+    secrets: [DATABASE_URL, INTERNAL_TOKEN_PUBLIC_JWK, ADMIN_SERVICE_PUBLIC_JWK, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET]
+    replicas: { min: 3, max: 6 }
+  analytics:
+    port: 8087
+    calls: []
+    uses: [kafka, redis]
+    secrets: [REDIS_PASSWORD]
+    replicas: { min: 2, max: 6 }
+  admin:
+    port: 8088
+    calls: [api-gateway, identity, driver, ride, routing-pricing, payment, marketplace, realtime, analytics]
+    uses: [postgres, clerk]
+    poolMax: 5
+    secrets: [DATABASE_URL, ADMIN_SERVICE_PRIVATE_JWK, CLERK_JWT_KEY]
+    env:
+      ADMIN_REQUIRE_MFA: "true"
+    replicas: { min: 1, max: 2 }
+  realtime:
+    port: 8090
+    calls: [ride, marketplace]
+    uses: [kafka, redis]
+    secrets: [INTERNAL_TOKEN_PUBLIC_JWK, REALTIME_SERVICE_PRIVATE_JWK, REDIS_PASSWORD]
+    replicas: { min: 3, max: 12 }
+    cpuTarget: 50
+    # Sockets reconnect after a pod goes away: remove pods slowly.
+    scaleDownSeconds: 900
+
+# Annotations per service account, e.g. workload identity for the secret store:
+#   payment: { eks.amazonaws.com/role-arn: arn:aws:iam::<account>:role/uber-clone-payment }
+serviceAccountAnnotations: {}
+
+resources:
+  cpuRequest: 250m
+  cpuLimit: "1"
+  memory: 256Mi

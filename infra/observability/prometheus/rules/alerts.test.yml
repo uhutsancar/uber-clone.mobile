@@ -27,7 +27,7 @@ tests:
           - exp_labels: { severity: critical }
             exp_annotations:
               summary: "A payment operation is UNKNOWN for 8m 25s"
-              runbook: "docs/spec/04-payment.md (reconcile UNKNOWN operations; never create a new intent blindly)"
+              runbook: "infra/RUNBOOK.md#payment-result-unknown"
       - eval_time: 30s
         alertname: OutboxBacklogOld
         exp_alerts: []
@@ -37,21 +37,21 @@ tests:
           - exp_labels: { severity: warning, job: ride, schema: rides }
             exp_annotations:
               summary: "rides outbox: oldest unpublished event 1m 30s old"
-              runbook: "Kafka reachable? relay logs (outbox publish failed / quarantined FAILED rows)"
+              runbook: "infra/RUNBOOK.md#outbox-backlog"
       - eval_time: 2m30s
         alertname: AnalyticsStale
         exp_alerts:
           - exp_labels: { severity: warning }
             exp_annotations:
               summary: "Surge aggregates are stale: quotes use the base policy (x1.0)"
-              runbook: "Analytics worker running? consumer lag (analytics_consumer_lag), Redis reachable"
+              runbook: "infra/RUNBOOK.md#surge-aggregates-stale"
       - eval_time: 2m
         alertname: RedisEvictions
         exp_alerts:
           - exp_labels: { severity: critical, job: otel-collector }
             exp_annotations:
               summary: "Redis evicted keys: live location/ticket state may be lost"
-              runbook: "Live state must never be evicted (noeviction policy, memory headroom)"
+              runbook: "infra/RUNBOOK.md#redis-evictions"
       - eval_time: 1m30s
         alertname: DbPoolWaiting
         exp_alerts: []
@@ -61,7 +61,7 @@ tests:
           - exp_labels: { severity: warning, job: ride, db_client_connection_pool_name: ride }
             exp_annotations:
               summary: "ride: 9 queries wait for a connection"
-              runbook: "Slow queries (pg_stat_statements) or pool too small for the replica count"
+              runbook: "infra/RUNBOOK.md#database-pool-exhausted"
   - interval: 15s
     input_series:
       - series: 'kafka_consumer_group_lag_ratio{group="analytics.gps",topic="location.gps.v1",partition="0"}'
@@ -78,7 +78,7 @@ tests:
           - exp_labels: { severity: warning, group: analytics.gps }
             exp_annotations:
               summary: "GPS consumer group analytics.gps is about 5k s behind"
-              runbook: "Scale the consumer (partitions allow 12 replicas) or check Redis latency"
+              runbook: "infra/RUNBOOK.md#consumer-lag"
   - interval: 15s
     input_series:
       - series: 'up{job="otel-collector"}'
@@ -90,4 +90,4 @@ tests:
           - exp_labels: { severity: warning }
             exp_annotations:
               summary: "Surge aggregates are stale: quotes use the base policy (x1.0)"
-              runbook: "Analytics worker running? consumer lag (analytics_consumer_lag), Redis reachable"
+              runbook: "infra/RUNBOOK.md#surge-aggregates-stale"

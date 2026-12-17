@@ -1,10 +1,10 @@
 import type { ChainableCommander, Redis } from "ioredis";
 
 /*
- * Atomic per-driver updates of the live index (docs/spec/05a §5.2). Every
- * script touches the keys of one shard only (KEYS: driver hash, GEO set,
- * freshness ZSET, supply HASH, all with the shard's hash tag), so each runs
- * as one unit on one cluster slot. Ordering rules:
+ * Atomic per-driver updates of the live index. Every script touches the keys of
+ * one shard only (KEYS: driver hash, GEO set, freshness ZSET, supply HASH, all
+ * with the shard's hash tag), so each runs as one unit on one cluster slot.
+ * Ordering rules:
  * - presence fields (online, eligibility, busy, session) move forward by the
  *   PostgreSQL projection's presence_version (`pv`);
  * - position fields move forward by (session generation, sequence);

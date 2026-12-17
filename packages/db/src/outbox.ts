@@ -31,8 +31,7 @@ function traceContext(): { traceContext?: string } {
 
 /**
  * Inserts one event into `<schema>.outbox_events` on the caller's transaction
- * client, in the same transaction as the state change it describes
- * (docs/spec/03 §9.3). Nothing is sent to Kafka here: the domain's relay
+ * client, in the same transaction as the state change it describes. Nothing is sent to Kafka here: the domain's relay
  * publishes committed rows. The stored payload is the complete envelope, and
  * its eventId is fixed now so every relay retry reuses it.
  */

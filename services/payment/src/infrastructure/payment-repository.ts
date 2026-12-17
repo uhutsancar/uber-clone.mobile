@@ -167,9 +167,9 @@ const toOperation = (row: Record<string, any>): OperationRecord => ({
 });
 
 /**
- * Records a provider operation under its stable key (TX1 of docs/spec/04
- * §8.3). The key is globally unique: a repeated command returns the
- * existing operation instead of creating a second one.
+ * Records a provider operation under its stable key, before any provider call.
+ * The key is globally unique: a repeated command returns the existing operation
+ * instead of creating a second one.
  */
 export async function insertOperation(
   client: pg.ClientBase,
@@ -341,6 +341,9 @@ export interface RefundRecord {
   currency: string;
   state: "PENDING" | "SUCCEEDED" | "FAILED";
   providerRefundId: string | null;
+  reason: string;
+  requestedBy: string;
+  createdAt: Date;
 }
 
 const toRefund = (row: Record<string, any>): RefundRecord => ({
@@ -350,18 +353,21 @@ const toRefund = (row: Record<string, any>): RefundRecord => ({
   currency: row.currency,
   state: row.state,
   providerRefundId: row.provider_refund_id,
+  reason: row.reason,
+  requestedBy: row.requested_by,
+  createdAt: row.created_at,
 });
 
-const REFUND_COLUMNS = "id, payment_id, amount_minor::text AS amount_minor, currency, state, provider_refund_id";
+const REFUND_COLUMNS = "id, payment_id, amount_minor::text AS amount_minor, currency, state, provider_refund_id, reason, requested_by, created_at";
 
 export async function insertRefund(
   client: pg.ClientBase,
-  input: { paymentId: string; amountMinor: number; currency: string; reason: string; requestedBy: string; state?: RefundRecord["state"]; providerRefundId?: string },
+  input: { id?: string; paymentId: string; amountMinor: number; currency: string; reason: string; requestedBy: string; state?: RefundRecord["state"]; providerRefundId?: string },
 ): Promise<RefundRecord> {
   const { rows } = await client.query(
-    `INSERT INTO payments.refunds (payment_id, amount_minor, currency, reason, requested_by, state, provider_refund_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${REFUND_COLUMNS}`,
-    [input.paymentId, input.amountMinor, input.currency, input.reason, input.requestedBy, input.state ?? "PENDING", input.providerRefundId ?? null],
+    `INSERT INTO payments.refunds (id, payment_id, amount_minor, currency, reason, requested_by, state, provider_refund_id)
+     VALUES (COALESCE($8::uuid, uuidv7()), $1, $2, $3, $4, $5, $6, $7) RETURNING ${REFUND_COLUMNS}`,
+    [input.paymentId, input.amountMinor, input.currency, input.reason, input.requestedBy, input.state ?? "PENDING", input.providerRefundId ?? null, input.id ?? null],
   );
   return toRefund(rows[0]!);
 }

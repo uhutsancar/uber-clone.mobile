@@ -3,8 +3,8 @@ import { z } from "zod";
 import { INTERNAL_TOKEN_HEADER, type InternalScope, type InternalTokenSigner, type ServiceAudience } from "./internal-token.ts";
 
 /*
- * Private service-to-service contracts of the Faz 5 marketplace. Not part of
- * the public API: each call carries a service token (workload identity) whose
+ * Private service-to-service contracts of the marketplace. Not part of the
+ * public API: each call carries a service token (workload identity) whose
  * issuer, audience and scope the callee verifies.
  */
 

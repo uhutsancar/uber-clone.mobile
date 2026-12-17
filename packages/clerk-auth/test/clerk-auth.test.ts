@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createSign, generateKeyPairSync } from "node:crypto";
 import { test } from "node:test";
 
-import { createClerkVerifier } from "../src/clerk-auth.ts";
+import { createClerkVerifier } from "../src/index.ts";
 
 const ISSUER = "https://clerk.unit.test";
 const instanceKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -28,8 +28,8 @@ const verify = createClerkVerifier({ jwtKey, issuer: ISSUER, authorizedParties: 
 
 test("a valid session token yields its subject; an azp allow-list also requires a listed azp", async () => {
   const anyParty = createClerkVerifier({ jwtKey, issuer: ISSUER });
-  assert.deepEqual(await anyParty(token({})), { ok: true, subject: "user_1" });
-  assert.deepEqual(await verify(token({ azp: "exp://app" })), { ok: true, subject: "user_1" });
+  assert.deepEqual(await anyParty(token({})), { ok: true, subject: "user_1", secondFactor: false });
+  assert.deepEqual(await verify(token({ azp: "exp://app" })), { ok: true, subject: "user_1", secondFactor: false });
   assert.deepEqual(await verify(token({})), { ok: false, unavailable: false });
 });
 
@@ -48,4 +48,11 @@ test("forged, foreign, expired, unsigned, non-session or wrong-party tokens are 
     "not-a-jwt",
   ];
   for (const candidate of rejected) assert.deepEqual(await verify(candidate), { ok: false, unavailable: false });
+});
+
+test("the second factor is read from the fva claim of the verified token", async () => {
+  const anyParty = createClerkVerifier({ jwtKey, issuer: ISSUER });
+  for (const [fva, expected] of [[[0, 3], true], [[0, -1], false], ["0,3", false], [undefined, false]] as const) {
+    assert.deepEqual(await anyParty(token({ fva })), { ok: true, subject: "user_1", secondFactor: expected });
+  }
 });

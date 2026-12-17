@@ -1,9 +1,8 @@
 import type { LatLon, RouteProvider } from "../../../services/routing-pricing/src/domain/route.ts";
 
 /**
- * Test fixture for the sandbox and perf profiles only (B-05: no Google Routes
- * key; Google is never load tested): great-circle distance with a detour
- * factor, at 30 km/h. The core profile uses Google Routes.
+ * Test fixture for the sandbox and perf profiles only: great-circle distance with a
+ * detour factor, at 30 km/h. The core profile uses Google Routes.
  */
 export const straightLineRoutes: RouteProvider = {
   source: "google_routes",

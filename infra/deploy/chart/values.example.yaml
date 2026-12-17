@@ -1,0 +1,55 @@
+# A complete set of environment values (EKS with the AWS load balancer controller).
+# Every name below is a placeholder; none of these resources exist.
+region: eu-central-1
+
+image:
+  repository: 000000000000.dkr.ecr.eu-central-1.amazonaws.com/uber-clone
+  tag: "0000000000000000000000000000000000000000"
+
+postgres:
+  caConfigMap: postgres-ca
+  cidrs: [10.20.0.10/32]
+
+kafka:
+  brokers: b-1.kafka.example.internal:9096,b-2.kafka.example.internal:9096,b-3.kafka.example.internal:9096
+  saslUsername: uber-clone
+  cidrs: [10.20.16.0/20]
+
+redis:
+  host: redis.example.internal
+  cidrs: [10.20.32.0/20]
+
+clerk:
+  issuer: https://clerk.example.com
+
+telemetry:
+  endpoint: http://otel-collector.observability:4318
+  to:
+    - namespaceSelector:
+        matchLabels: { kubernetes.io/metadata.name: observability }
+
+ingress:
+  apiHost: api.example.com
+  realtimeHost: realtime.example.com
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80},{"HTTPS":443}]'
+    alb.ingress.kubernetes.io/ssl-redirect: "443"
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+    alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:eu-central-1:000000000000:certificate/example
+    alb.ingress.kubernetes.io/healthcheck-path: /readyz
+    # Longer than the 20 s Socket.IO heartbeat and the 900 s socket session.
+    alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=960
+  from:
+    - ipBlock: { cidr: 10.20.48.0/22 }
+  trustedProxies: 10.20.48.0/22
+
+admin:
+  from:
+    - namespaceSelector:
+        matchLabels: { kubernetes.io/metadata.name: internal-access }
+
+serviceAccountAnnotations:
+  payment:
+    eks.amazonaws.com/role-arn: arn:aws:iam::000000000000:role/uber-clone-payment

@@ -6,6 +6,7 @@ import {
   createServiceApp,
   parseBody,
   requireInternalAuth,
+  requireServiceAuth,
   requireUser,
   type InternalTokenVerifier,
 } from "@uber-clone/service-kit";
@@ -25,6 +26,8 @@ export interface RoutingPricingAppDeps {
   takeMatrixBudget: (elements: number) => boolean;
   /** Verifies marketplace-issued service tokens; null without its key (503). */
   verifyMarketplace: InternalTokenVerifier | null;
+  /** Privacy export for the admin service; absent: the route does not exist. */
+  admin?: { verifyAdmin: InternalTokenVerifier | null; personalData: (userId: string) => Promise<Record<string, unknown>> };
   ready?: () => Promise<void>;
   logLevel?: string;
 }
@@ -82,6 +85,15 @@ export function buildRoutingPricingApp(deps: RoutingPricingAppDeps) {
       throw error;
     }
   });
+
+  const admin = deps.admin;
+  if (admin) {
+    app.get("/internal/v1/admin/personal-data", async (request) => {
+      await requireServiceAuth(request, admin.verifyAdmin, "admin:read");
+      const { userId } = parseBody(z.strictObject({ userId: z.uuid() }), request.query ?? {});
+      return admin.personalData(userId);
+    });
+  }
 
   return app;
 }

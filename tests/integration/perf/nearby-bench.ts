@@ -1,6 +1,5 @@
-// `npm run perf:bench` (docs/spec/06 §18.2 "indexed dataset"): nearby candidate search on
-// a synthetic, clearly labelled 100K-driver dataset over three test regions, on the
-// disposable test PostGIS and Redis. Never run against a real database.
+// `npm run perf:bench`: nearby candidate search on a synthetic, clearly labelled 100K-driver
+// dataset over three test regions, on the disposable test PostGIS and Redis only.
 //   1. bulk-loads presence + snapshots, then times the real live-index rebuild from PostGIS;
 //   2. checks every sequential query against a brute-force oracle (all matchable drivers,
 //      exact haversine) and samples a PostGIS KNN cross-check;
@@ -255,7 +254,7 @@ async function sequential(run: typeof search, label: string) {
   console.log(JSON.stringify(report));
   return report;
 }
-// The pre-6C default, kept as the comparison.
+// The earlier default, kept as the comparison.
 const ALT_RADII = env.BENCH_ALT_RADII ?? "1000,2000,4000,8000";
 const altConfig = loadMarketplaceConfig({ ...env, LIVE_HASH_TTL_SECONDS: "3600", NEARBY_RADII_M: ALT_RADII });
 const defaultRun = await sequential(search, `radii ${config.nearby.radiiM.join(",")}`);

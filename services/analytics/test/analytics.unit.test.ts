@@ -78,7 +78,7 @@ test("distinct counts: a driver once, in the cell of its latest fix; a ride once
     { c: "cellA", r: "bursa", k: "STANDARD", q: 2_000, e: 5_000 }, // assigned before the window
     { c: "cellA", r: "bursa", k: "STANDARD", q: 12_000, e: 20_000 }, // searched during the window
     { c: "cellA", r: "bursa", k: "STANDARD", q: 31_000 }, // requested after the window
-    { e: 15_000 }, // an end without a request (pre-Faz 6 event): never counted
+    { e: 15_000 }, // an end without a request (an older event): never counted
   ];
   const cells = aggregateWindow(drivers, rides, 10_000, 30_000, 30_000);
   assert.deepEqual(cells.get("STANDARD|cellA"), { regionId: "bursa", category: "STANDARD", cell: "cellA", demand: 2, supply: 1 });

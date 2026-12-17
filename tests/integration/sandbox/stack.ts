@@ -1,10 +1,10 @@
-// Sandbox profile only (`npm run sandbox:up`): the whole Faz 5 backend in one
+// Sandbox profile only (`npm run sandbox:up`): the whole backend in one
 // process for the device smoke (Expo Go -> adb reverse -> 127.0.0.1:8180 HTTP,
 // 127.0.0.1:8190 Socket.IO), on a fresh database of the disposable test PostGIS
 // plus the test Redis and Kafka. Real Clerk session verification and real
 // Stripe test mode (the live-key guard applies); webhooks arrive from the
 // Stripe CLI listener. Labelled test fixtures and simulation:
-//   - the route is a straight-line estimate (B-05: no Google Routes key yet),
+//   - the route is a straight-line estimate (no Google Routes key yet),
 //     and without a route matrix the dispatcher ranks by great-circle distance;
 //   - sim.ts (loopback control port, never published) can approve the device
 //     user as a driver, add a service zone around the device, and run
@@ -51,7 +51,7 @@ import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import { Redis } from "ioredis";
 
 import { buildGateway } from "../../../services/api-gateway/src/app.ts";
-import { createClerkVerifier } from "../../../services/api-gateway/src/clerk-auth.ts";
+import { createClerkVerifier } from "@uber-clone/clerk-auth";
 import { createDriverResolver } from "../../../services/api-gateway/src/driver-resolver.ts";
 import { createRedisRateLimiter } from "../../../services/api-gateway/src/rate-limit.ts";
 import { createUserResolver } from "../../../services/api-gateway/src/user-resolver.ts";
@@ -160,7 +160,7 @@ const pricingUrl = await listen(
   buildRoutingPricingApp({
     createQuotes: () => createQuoteService({ pool: db.pools.pricing, routes: straightLineRoutes, surge: createSurgeReader({ redis }), ttlSeconds: 300 }),
     verifyInternal: await verifier("routing-pricing"),
-    // No Google key (B-05): the matrix answers 503 and the dispatcher ranks by great-circle distance.
+    // Without a Google key the matrix answers 503 and the dispatcher ranks by great-circle distance.
     createMatrix: () => null,
     takeMatrixBudget: () => true,
     verifyMarketplace: await verifier("routing-pricing", marketplaceKey, "marketplace"),
@@ -536,7 +536,7 @@ controlServer.listen(CONTROL_PORT, "127.0.0.1");
 await realtimeApp.listen({ host: "0.0.0.0", port: realtimePort });
 await gateway.listen({ host: "0.0.0.0", port });
 log.info(
-  { port, realtimePort, regions: regions(), routes: "straight-line test fixture (B-05)", eta: "great-circle (no route matrix key)", stripe: "test mode" },
+  { port, realtimePort, regions: regions(), routes: "straight-line test fixture", eta: "great-circle (no route matrix key)", stripe: "test mode" },
   "sandbox stack ready",
 );
 

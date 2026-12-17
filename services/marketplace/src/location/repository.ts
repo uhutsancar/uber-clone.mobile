@@ -1,4 +1,5 @@
 import type { DriverPresencePayload, GpsTelemetry } from "@uber-clone/contracts";
+import type { RetentionTask } from "@uber-clone/db";
 import type { ServiceZoneInput } from "@uber-clone/geo";
 import type pg from "pg";
 
@@ -245,3 +246,39 @@ export async function loadZones(db: Db): Promise<ServiceZoneInput[]> {
   );
   return rows.map((row) => ({ id: row.id, regionId: row.region_id, name: row.name, version: row.version, geometry: row.geometry }));
 }
+
+/** What this domain stores about one driver: the last known position and any risk flags. */
+export async function personalData(db: Db, driverId: string): Promise<Record<string, unknown>> {
+  const [snapshot, risks] = await Promise.all([
+    db.query(
+      `SELECT latitude, longitude, observed_at AS "observedAt", received_at AS "receivedAt"
+       FROM location.driver_location_snapshots WHERE driver_id = $1`,
+      [driverId],
+    ),
+    db.query(
+      `SELECT reason, first_seen AS "firstSeen", last_seen AS "lastSeen", occurrences
+       FROM location.driver_risk_events WHERE driver_id = $1 ORDER BY last_seen DESC`,
+      [driverId],
+    ),
+  ]);
+  return { lastLocation: snapshot.rows[0] ?? null, riskFlags: risks.rows };
+}
+
+/** Positions are kept for a day after the last fix; ended ride holds outlive any event replay. */
+export const LOCATION_RETENTION: RetentionTask[] = [
+  {
+    name: "location snapshots",
+    sql: `DELETE FROM location.driver_location_snapshots WHERE driver_id IN (
+            SELECT driver_id FROM location.driver_location_snapshots WHERE received_at < now() - interval '24 hours' LIMIT $1)`,
+  },
+  {
+    name: "risk flags",
+    sql: `DELETE FROM location.driver_risk_events WHERE (driver_id, session_id, reason) IN (
+            SELECT driver_id, session_id, reason FROM location.driver_risk_events WHERE last_seen < now() - interval '90 days' LIMIT $1)`,
+  },
+  {
+    name: "ended ride holds",
+    sql: `DELETE FROM location.driver_ride_holds WHERE ride_id IN (
+            SELECT ride_id FROM location.driver_ride_holds WHERE NOT active AND updated_at < now() - interval '45 days' LIMIT $1)`,
+  },
+];

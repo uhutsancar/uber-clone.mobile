@@ -36,6 +36,17 @@ test("a token verifies only for its audience and signing key", async () => {
   assert.equal(await (await createInternalTokenVerifier(keys.publicJwk, "driver"))(`${token}x`), null);
 });
 
+test("while a key is rotated, tokens of the old and the new key verify", async () => {
+  const [current, next, other] = [keyPair(), keyPair(), keyPair()];
+  const set = JSON.stringify({ keys: [JSON.parse(next.publicJwk), JSON.parse(current.publicJwk)] });
+  const verify = await createInternalTokenVerifier(set, "driver");
+  for (const signer of [current, next]) {
+    assert.deepEqual(await verify((await createInternalTokenSigner(signer.privateJwk))(claims)), claims);
+  }
+  assert.equal(await verify((await createInternalTokenSigner(other.privateJwk))(claims)), null);
+  await assert.rejects(createInternalTokenVerifier('{"keys":[]}', "driver"), ConfigError);
+});
+
 test("expired, unsigned or foreign-issuer tokens are rejected", async () => {
   const keys = keyPair();
   const verify = await createInternalTokenVerifier(keys.publicJwk, "driver");

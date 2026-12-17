@@ -1,4 +1,4 @@
-# Faz 6B OpenTelemetry Collector (contrib). Services push OTLP/HTTP; the collector also
+# OpenTelemetry Collector (contrib). Services push OTLP/HTTP; the collector also
 # scrapes Kafka (brokers, partitions, consumer-group lag) and Redis (memory, evictions,
 # clients). Metrics -> Prometheus exporter (scraped by Prometheus), traces -> Tempo,
 # logs -> Loki (native OTLP). No secrets in this file: the Redis password is a mounted secret.

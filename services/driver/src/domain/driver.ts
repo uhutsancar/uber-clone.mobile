@@ -40,9 +40,9 @@ export type AvailabilityDecision =
   | { kind: "rejected"; reason: AvailabilityRejection };
 
 /**
- * Online intent rules (docs/spec/03 §3.1: fleet owns eligibility). Repeating a
- * request that already took effect returns the current state, even with the old
- * expected version, so client retries are safe. Going offline is always allowed.
+ * Online intent rules. Repeating a request that already took effect returns the
+ * current state, even with the old expected version, so client retries are
+ * safe. Going offline is always allowed.
  */
 export function decideAvailability(driver: Driver, online: boolean, expectedVersion?: number): AvailabilityDecision {
   if (driver.online === online) return { kind: "unchanged" };

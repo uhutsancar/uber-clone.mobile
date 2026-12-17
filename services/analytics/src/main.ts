@@ -1,6 +1,6 @@
 import { FLEET_TOPIC, LOCATION_GPS_TOPIC, RIDES_TOPIC } from "@uber-clone/contracts";
-import { createKafka, createStreamConsumer, describeError, kafkaBrokersFromEnv, type StreamConsumer } from "@uber-clone/kafka";
-import { createServiceApp, intFromEnv, requireSecret, startService } from "@uber-clone/service-kit";
+import { createKafkaFromEnv, createStreamConsumer, describeError, type StreamConsumer } from "@uber-clone/kafka";
+import { createServiceApp, intFromEnv, redisOptionsFromEnv, startService } from "@uber-clone/service-kit";
 import { Redis } from "ioredis";
 
 import { loadAnalyticsConfig } from "./config.ts";
@@ -12,25 +12,22 @@ import { defineAnalyticsScripts } from "./store.ts";
 import { createWindowJob } from "./window-job.ts";
 
 /*
- * Analytics worker (docs/spec/06 §7.3, §12): Kafka -> event-time H3 windows
- * -> Redis supply/demand aggregates and bounded surge multipliers for the
- * pricing service. No public HTTP API: only health probes. Any number of
- * replicas share the partitions; one replica closes each window.
+ * Analytics worker: Kafka -> event-time H3 windows -> Redis supply/demand
+ * aggregates and bounded surge multipliers for the pricing service. No public
+ * HTTP API: only health probes. Any number of replicas share the partitions;
+ * one replica closes each window.
  */
 const env = process.env;
 const config = loadAnalyticsConfig(env);
 const redis = new Redis({
-  host: env.REDIS_HOST?.trim() || "redis",
-  port: intFromEnv(env, "REDIS_PORT", 6379, 1, 65535),
-  username: env.REDIS_USERNAME?.trim() || "app",
-  password: requireSecret(env, "REDIS_PASSWORD"),
+  ...redisOptionsFromEnv(env),
   enableOfflineQueue: false,
   maxRetriesPerRequest: 1,
   connectTimeout: 2_000,
   commandTimeout: 5_000,
 });
 defineAnalyticsScripts(redis);
-const kafka = createKafka(kafkaBrokersFromEnv(env), "analytics");
+const kafka = createKafkaFromEnv(env, "analytics");
 const metrics = createAnalyticsMetrics();
 
 const app = createServiceApp({

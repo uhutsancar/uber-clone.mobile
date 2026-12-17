@@ -1,0 +1,90 @@
+{{- $values := .Values }}
+# Every pod of the release, the migration job included: only the traffic allowed below.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-default
+  labels: {{- include "uber.labels" (dict "root" $ "name" "default") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }} }
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to: {{- toYaml $values.dns.to | nindent 8 }}
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+    {{- with $values.telemetry.to }}
+    - to: {{- toYaml . | nindent 8 }}
+      ports:
+        - { port: {{ $values.telemetry.port }}, protocol: TCP }
+    {{- end }}
+{{- range $name, $service := .Values.services }}
+{{- $callers := list }}
+{{- range $other, $spec := $values.services }}
+{{- if has $name $spec.calls }}{{- $callers = append $callers $other }}{{- end }}
+{{- end }}
+{{- $outside := list }}
+{{- if has $name (list "api-gateway" "realtime") }}{{- $outside = $values.ingress.from }}{{- end }}
+{{- if eq $name "admin" }}{{- $outside = $values.admin.from }}{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $.Release.Name }}-{{ $name }}
+  labels: {{- include "uber.labels" (dict "root" $ "name" $name) | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "uber.selector" (dict "root" $ "name" $name) | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  {{- if or $callers $outside }}
+  ingress:
+    - from:
+        {{- range $callers }}
+        - podSelector:
+            matchLabels: {{- include "uber.selector" (dict "root" $ "name" .) | nindent 14 }}
+        {{- end }}
+        {{- with $outside }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - { port: http, protocol: TCP }
+  {{- end }}
+  {{- if or $service.calls $service.uses }}
+  egress:
+    {{- range $service.calls }}
+    - to:
+        - podSelector:
+            matchLabels: {{- include "uber.selector" (dict "root" $ "name" .) | nindent 14 }}
+      ports:
+        - { port: {{ (index $values.services .).port }}, protocol: TCP }
+    {{- end }}
+    {{- range $store := list "postgres" "kafka" "redis" }}
+    {{- if has $store $service.uses }}
+    {{- include "uber.storeEgress" (dict "root" $ "store" $store) | nindent 4 }}
+    {{- end }}
+    {{- end }}
+    {{- if has "internet" $service.uses }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]
+      ports:
+        - { port: 443, protocol: TCP }
+    {{- end }}
+  {{- end }}
+{{- end }}
+{{- if .Values.migration.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-migration
+  labels: {{- include "uber.labels" (dict "root" $ "name" "migration") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "uber.selector" (dict "root" $ "name" "migration") | nindent 6 }}
+  policyTypes: [Egress]
+  egress:
+    {{- include "uber.storeEgress" (dict "root" $ "store" "postgres") | nindent 4 }}
+{{- end }}

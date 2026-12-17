@@ -124,7 +124,7 @@ export function createRideHandler(deps: HandlerDeps) {
           rejections.push({ message, reason: "invalid_payload" });
           continue;
         }
-        // Written before Faz 6 (no pickup cell): cannot be placed, so it is not counted.
+        // An older event without a pickup cell cannot be placed, so it is not counted.
         if (!payload.data.pickupCell) {
           deps.metrics.event(message.topic, "ignored");
           continue;

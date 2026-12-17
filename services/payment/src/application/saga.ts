@@ -28,10 +28,10 @@ function parse<T>(schema: { safeParse(value: unknown): { success: true; data: T 
 }
 
 /**
- * Payment side of the ride saga (docs/spec/04 §8.1), run inside the inbox
- * transaction of rides.lifecycle.v1: the processed_events row, the payment
- * change, its operation (TX1) and its outbox events commit together, so a
- * redelivered event changes nothing twice. No provider call happens here.
+ * Payment side of the ride saga, run inside the inbox transaction of
+ * rides.lifecycle.v1: the processed_events row, the payment change, its
+ * operation (TX1) and its outbox events commit together, so a redelivered event
+ * changes nothing twice. No provider call happens here.
  */
 export async function handleRideEvent(client: pg.PoolClient, event: EventEnvelope): Promise<void> {
   const context: ChangeContext = { correlationId: event.correlationId, causationId: event.eventId };

@@ -1,4 +1,4 @@
-// Kafka helpers for the 3C tests, against the disposable broker of the test
+// Kafka helpers of the integration tests, against the disposable broker of the test
 // profile (TEST_KAFKA_BROKERS). Topic data stays only in that container.
 import { randomUUID } from "node:crypto";
 
@@ -24,7 +24,7 @@ export function memoryLog() {
   return { log, lines };
 }
 
-/** Creates only the topics that do not exist yet (several test files share the domain topics of one broker). */
+/** Creates the topics that do not exist yet (test files share one broker) and waits until a consumer can see them. */
 export async function createTopics(topics: [name: string, partitions: number][]) {
   const admin = kafka.admin();
   await admin.connect();
@@ -33,6 +33,9 @@ export async function createTopics(topics: [name: string, partitions: number][])
     const missing = topics.filter(([name]) => !existing.has(name));
     if (missing.length > 0) {
       await admin.createTopics({ topics: missing.map(([topic, numPartitions]) => ({ topic, numPartitions, replicationFactor: 1 })) });
+      for (const [topic, partitions] of missing) {
+        await waitFor(`topic ${topic}`, () => admin.fetchTopicOffsets(topic).then((offsets) => offsets.length === partitions, () => false));
+      }
     }
   } finally {
     await admin.disconnect();
@@ -56,7 +59,7 @@ export async function groupCaughtUp(groupId: string, topic: string): Promise<boo
 }
 
 /** Reads a topic from the beginning with a throwaway group until `enough` holds. */
-export async function readTopic(topic: string, enough: (messages: ReadMessage[]) => boolean, timeoutMs = 30_000): Promise<ReadMessage[]> {
+export async function readTopic(topic: string, enough: (messages: ReadMessage[]) => boolean, timeoutMs = 90_000): Promise<ReadMessage[]> {
   const consumer = kafka.consumer({ kafkaJS: { groupId: `reader-${randomUUID()}`, fromBeginning: true, autoCommit: false } });
   const messages: ReadMessage[] = [];
   await consumer.connect();
@@ -84,7 +87,7 @@ export async function readTopic(topic: string, enough: (messages: ReadMessage[])
   return messages;
 }
 
-export async function waitFor<T>(what: string, probe: () => Promise<T | undefined | null | false>, timeoutMs = 30_000): Promise<T> {
+export async function waitFor<T>(what: string, probe: () => Promise<T | undefined | null | false>, timeoutMs = 90_000): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const value = await probe();

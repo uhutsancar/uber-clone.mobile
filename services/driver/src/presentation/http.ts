@@ -7,14 +7,18 @@ import {
   requireUser,
   type InternalTokenVerifier,
 } from "@uber-clone/service-kit";
+import type pg from "pg";
 import { z } from "zod";
 
 import type { DriverService } from "../application/drivers.ts";
 import { currentSession, type Driver } from "../domain/driver.ts";
+import { registerAdminRoutes } from "./admin-routes.ts";
 
 export interface DriverAppDeps {
   drivers: DriverService;
   verifyInternal: InternalTokenVerifier;
+  /** Operator routes for the admin service; absent: the routes do not exist. */
+  admin?: { pool: pg.Pool; verifyAdmin: InternalTokenVerifier | null };
   ready?: () => Promise<void>;
   logLevel?: string;
 }
@@ -68,5 +72,6 @@ export function buildDriverApp(deps: DriverAppDeps) {
     });
   }
 
+  if (deps.admin) registerAdminRoutes(app, { ...deps.admin, drivers: deps.drivers });
   return app;
 }
