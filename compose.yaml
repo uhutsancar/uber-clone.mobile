@@ -73,7 +73,8 @@ x-core-service: &core-service
     interval: 10s
     timeout: 5s
     retries: 6
-    start_period: 10s
+    # Ten services starting at once on a slow disk need over a minute; the first success ends it early.
+    start_period: 180s
   restart: unless-stopped
   stop_grace_period: 20s
   deploy:
@@ -277,6 +278,8 @@ services:
       dockerfile: infra/docker/node-tools.Dockerfile
       target: migration
     image: uber-clone/migration:local
+    # Always built: a stale image does not know the newest migrations and would skip them silently.
+    pull_policy: build
     init: true
     secrets: [database_url]
     environment:
