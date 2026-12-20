@@ -32,9 +32,11 @@ For whoever is on call. Commands are written for the local stack; in a cluster, 
 
 `OutboxEventQuarantined`: Kafka refused a message for good (usually its size). Later events of the same aggregate wait behind it on purpose.
 
-1. Find it: `SELECT event_id, event_type, aggregate_id, attempts FROM <schema>.outbox_events WHERE status = 'FAILED';`
-2. Fix the cause (topic `max.message.bytes`, or the producer), then hand the row back to the relay:
-   `UPDATE <schema>.outbox_events SET status = 'PENDING', available_at = now() WHERE event_id = '<id>' AND status = 'FAILED';`
+1. `npm run admin:outbox -- list-failed` shows every quarantined event with its service, aggregate, payload size and the number of events waiting behind it. The relay's log line `outbox event quarantined` has the broker's error.
+2. Fix the cause (topic `max.message.bytes`, or the producer), then hand the event back to the relay: `npm run admin:outbox -- requeue <eventId>`.
+3. Only when the event can never be published and its consumers can live without it: `npm run admin:outbox -- skip <eventId> --reason "..."`. The later events go out and consumers see a gap, so check the aggregate (ride, payment, driver) in the console afterwards.
+
+Both commands are in the audit log.
 
 Events a **consumer** cannot apply go to `<topic>.dlq` with `dlq-reason`, `dlq-consumer` and the source position in the headers (Kafka UI shows them). Deploy the fix, then reset that consumer group to the source offset while the service is stopped: everything already applied is skipped by event id.
 
@@ -42,8 +44,19 @@ Events a **consumer** cannot apply go to `<topic>.dlq` with `dlq-reason`, `dlq-c
 
 `GpsConsumerLagHigh`: positions are processed more than 30 seconds late, so nearby results thin out (stale drivers are hidden, never shown as fresh).
 
-1. Is a `marketplace` or `analytics` replica missing or restarting? A rebalance clears within a minute.
-2. Otherwise check Redis latency and CPU of the consumers, then add replicas. `location.gps.v1` has 12 partitions, so replicas beyond 12 stay idle.
+`ConsumerPartitionStuck`: messages wait on a partition whose offset has not moved for minutes. `ConsumerLagHigh`: a domain event consumer is moving, but far behind.
+
+1. Is a replica of the service that owns the group (`payments.*` is `payment`, `rides.*` is `ride`, `fleet.*` is `driver`, `location.*` and `dispatch.*` are `marketplace`) missing or restarting? A rebalance clears within a minute.
+2. Stuck with a running service: look for `event cannot be applied or parked; its partition waits` (its database is unreachable) or `stream batch failed` at error level (usually Redis). Nothing is skipped; it continues by itself once the dependency is back.
+3. Otherwise check Redis latency and CPU of the consumers, then add replicas. `location.gps.v1` has 12 partitions, so replicas beyond 12 stay idle.
+
+### Parked events
+
+`ConsumerEventsParked`: a consumer failed on an event eight times, set it aside with every later event of the same key (one ride, driver or payment), and went on with the others. Parked events are retried in order, at most ten minutes apart, and leave the table when they succeed.
+
+1. What and why: `SELECT consumer_name, partition_key, event_id, envelope->>'eventType' AS type, attempts, last_error, next_attempt_at FROM <schema>.parked_events ORDER BY id;` (schema of the service that owns the group; only the first event of a key carries an error).
+2. Fix the cause or deploy the fix. Do not delete rows: the next attempt applies them.
+3. To retry at once: `UPDATE <schema>.parked_events SET next_attempt_at = now();`
 
 ### Surge aggregates stale
 
@@ -142,7 +155,7 @@ One region is active at a time; there is no automatic failover. Promoting a stan
 
 ## Operator access
 
-The console needs a Clerk account with a second factor **and** an operator record. `npm run admin:operators -- list | grant | revoke` manages records; every change and every console action is in the audit log. Roles: `VIEWER` reads, `SUPPORT` approves drivers and handles user data, `FINANCE` reconciles and refunds, `ADMIN` does both and reads the audit log. Reach the console through the VPN or SSO proxy only.
+The console needs a Clerk account with a second factor **and** an operator record. `npm run admin:operators -- list | grant | revoke` manages records; every change and every console action is in the audit log. `npm run admin:outbox` uses the same audit log. Roles: `VIEWER` reads, `SUPPORT` approves drivers and handles user data, `FINANCE` reconciles and refunds, `ADMIN` does both and reads the audit log. Reach the console through the VPN or SSO proxy only.
 
 ## Incidents
 

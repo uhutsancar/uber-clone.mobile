@@ -55,7 +55,8 @@ const POISON = /MSG_SIZE_TOO_LARGE|message size too large|RECORD_LIST_TOO_LARGE|
  * publish: sends with the partition key and waits for the broker ack (acks=all).
  * settle: marks PUBLISHED only with the matching lease token (fencing); a
  *   transient failure goes back to PENDING with exponential backoff; a poison
- *   message becomes FAILED and is kept for an operator, never deleted.
+ *   message becomes FAILED and waits for an operator, who requeues or skips it
+ *   (admin CLI); the row is never deleted.
  *
  * A crash between the ack and the mark publishes the event again after the
  * lease expires, with the same eventId: delivery is at least once and
@@ -97,7 +98,7 @@ export function createOutboxRelay(options: OutboxRelayOptions) {
         AND NOT EXISTS (
           SELECT 1 FROM ${table} p
           WHERE p.aggregate_type = e.aggregate_type AND p.aggregate_id = e.aggregate_id
-            AND p.status <> 'PUBLISHED'
+            AND p.status NOT IN ('PUBLISHED', 'SKIPPED')
             AND (p.aggregate_version, p.event_index) < (e.aggregate_version, e.event_index))
       ORDER BY e.created_at, e.aggregate_version, e.event_index
       LIMIT $1
@@ -217,8 +218,8 @@ export function createOutboxRelay(options: OutboxRelayOptions) {
     const { rows } = await options.pool.query(
       `SELECT count(*) FILTER (WHERE status IN ('PENDING','LEASED'))::int AS pending,
               count(*) FILTER (WHERE status = 'FAILED')::int AS failed,
-              COALESCE(EXTRACT(EPOCH FROM now() - min(created_at) FILTER (WHERE status <> 'PUBLISHED')), 0)::float8 AS oldest_sec
-       FROM ${table} WHERE status <> 'PUBLISHED'`,
+              COALESCE(EXTRACT(EPOCH FROM now() - min(created_at)), 0)::float8 AS oldest_sec
+       FROM ${table} WHERE status NOT IN ('PUBLISHED', 'SKIPPED')`,
     );
     return { pending: rows[0].pending as number, failed: rows[0].failed as number, oldestUnpublishedSec: rows[0].oldest_sec as number };
   }

@@ -1,22 +1,15 @@
 import { createClerkVerifier } from "@uber-clone/clerk-auth";
 import { createPool, loadDbConfig } from "@uber-clone/db";
-import { createInternalTokenSigner, createServiceClient, requireSecret, startService, type ServiceAudience } from "@uber-clone/service-kit";
+import { requireSecret, startService } from "@uber-clone/service-kit";
 
-import { createUpstreams, type UpstreamClients } from "./application/upstreams.ts";
+import { createUpstreamClients, createUpstreams } from "./application/upstreams.ts";
 import { loadAdminConfig } from "./config.ts";
 import { buildAdminApp } from "./presentation/http.ts";
 
 const env = process.env;
 const config = loadAdminConfig(env);
 const pool = createPool(loadDbConfig(env, { applicationName: "admin-service", poolMax: 5 }));
-const sign = await createInternalTokenSigner(requireSecret(env, "ADMIN_SERVICE_PRIVATE_JWK"), "admin");
-
-const clients = Object.fromEntries(
-  Object.entries(config.upstreams).map(([name, origin]) => [
-    name,
-    createServiceClient({ origin, audience: name as ServiceAudience, sign, caller: "admin", timeoutMs: config.upstreamTimeoutMs }),
-  ]),
-) as unknown as UpstreamClients;
+const clients = await createUpstreamClients(config.upstreams, requireSecret(env, "ADMIN_SERVICE_PRIVATE_JWK"), config.upstreamTimeoutMs);
 
 const app = buildAdminApp({
   pool,

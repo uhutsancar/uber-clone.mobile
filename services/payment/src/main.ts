@@ -27,7 +27,7 @@ const provider = stripe.secretKey
 let migrated = false;
 async function storeReady() {
   if (!migrated) {
-    const { rows } = await pool.query<{ ok: boolean }>("SELECT to_regclass('payments.ledger_transactions') IS NOT NULL AS ok");
+    const { rows } = await pool.query<{ ok: boolean }>("SELECT to_regclass('payments.parked_events') IS NOT NULL AS ok");
     migrated = rows[0]?.ok === true;
   }
   return migrated;

@@ -117,7 +117,8 @@ export function createRideService(deps: RideServiceDeps) {
     correlationId: string,
     extra: { assignedDriverId?: string; reason?: string; payload?: Record<string, unknown> } = {},
   ): Promise<RideRecord> {
-    const updated = await rides.transition(client, ride.id, decision.to, extra.assignedDriverId);
+    const updated = await rides.transition(client, ride, decision.to, extra.assignedDriverId);
+    if (!updated) throw new RideFailure("version_conflict");
     await rides.appendHistory(client, updated, ride.state, actor, extra.reason);
     await emit(client, updated, decision.event, { previousState: ride.state, ...extra.payload }, correlationId);
     return updated;

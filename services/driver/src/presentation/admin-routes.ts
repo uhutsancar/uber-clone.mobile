@@ -1,4 +1,5 @@
 import { DriverEligibilitySchema } from "@uber-clone/contracts";
+import { createOutboxAdmin } from "@uber-clone/db";
 import {
   ADMIN_PAGE_MAX,
   AdminDriverListSchema,
@@ -6,6 +7,7 @@ import {
   AdminEligibilityCommandSchema,
   HttpError,
   parseBody,
+  registerOutboxAdminRoutes,
   requireServiceAuth,
   type InternalTokenVerifier,
 } from "@uber-clone/service-kit";
@@ -38,6 +40,8 @@ export function registerAdminRoutes(
       vehicle: driver.vehicle,
       updatedAt: updatedAt.toISOString(),
     }));
+
+  registerOutboxAdminRoutes(app, deps.verifyAdmin, createOutboxAdmin(deps.pool, "fleet"));
 
   app.get("/internal/v1/admin/drivers", async (request) => {
     await requireServiceAuth(request, deps.verifyAdmin, "admin:read");

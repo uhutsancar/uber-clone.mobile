@@ -1,4 +1,5 @@
 import { RideStateSchema } from "@uber-clone/contracts";
+import { createOutboxAdmin } from "@uber-clone/db";
 import {
   ADMIN_PAGE_MAX,
   AdminRideDetailSchema,
@@ -6,6 +7,7 @@ import {
   AdminRideStatsSchema,
   HttpError,
   parseBody,
+  registerOutboxAdminRoutes,
   requireServiceAuth,
   type InternalTokenVerifier,
 } from "@uber-clone/service-kit";
@@ -27,6 +29,8 @@ const PersonSchema = z.strictObject({ userId: z.uuid(), driverId: z.uuid().optio
 
 /** Read-only views for the admin service (its own token issuer, scope admin:read). */
 export function registerAdminRoutes(app: FastifyInstance, deps: { pool: pg.Pool; verifyAdmin: InternalTokenVerifier | null }) {
+  registerOutboxAdminRoutes(app, deps.verifyAdmin, createOutboxAdmin(deps.pool, "rides"));
+
   app.get("/internal/v1/admin/rides", async (request) => {
     await requireServiceAuth(request, deps.verifyAdmin, "admin:read");
     const { cursor, limit, ...filter } = parseBody(ListQuerySchema, request.query ?? {});

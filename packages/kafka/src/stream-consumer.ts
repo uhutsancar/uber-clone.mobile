@@ -1,5 +1,5 @@
 import { backoffMs, createProducer, createSleeper, describeError, type KafkaClient, type Logger } from "./client.ts";
-import { consumeBatch, countConsumed } from "./telemetry.ts";
+import { consumeBatch, countConsumed, countRetry } from "./telemetry.ts";
 
 export interface StreamMessage {
   topic: string;
@@ -38,6 +38,9 @@ export interface StreamConsumerOptions {
    */
   startAt?: { partition: number; offset: string }[];
 }
+
+/** From this attempt on a failing batch is logged as an error: its partition is standing still. */
+const STUCK_AFTER_ATTEMPTS = 8;
 
 /**
  * At-least-once consumer for projections that are not in a database
@@ -92,7 +95,8 @@ export function createStreamConsumer(options: StreamConsumerOptions) {
       } catch (error) {
         if (!running) return false;
         const delay = backoffMs(attempt, 200, maxBackoffMs);
-        options.log.warn(
+        countRetry(options.groupId, options.topic);
+        options.log[attempt < STUCK_AFTER_ATTEMPTS ? "warn" : "error"](
           { group: options.groupId, partition: messages[0]?.partition, size: messages.length, attempt, retryInMs: delay, err: describeError(error) },
           "stream batch failed; retrying",
         );

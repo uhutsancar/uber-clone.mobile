@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
 
+import { createOutboxAdmin } from "@uber-clone/db";
 import { createInboxConsumer, createOutboxRelay, createProducer, type InboxConsumer } from "@uber-clone/kafka";
 
 import { createDriverService, type DriverService } from "../../../services/driver/src/application/drivers.ts";
@@ -257,7 +258,65 @@ test("a transient database failure is retried on the same message, without skipp
   assert.equal((await driverRow(driverId)).online, false);
 });
 
-test("a poison outbox row is quarantined as FAILED and blocks only its own aggregate", async () => {
+test("an event that keeps failing is parked with the later events of its key; the partition moves on and the key keeps its order", async () => {
+  const stuck = randomUUID();
+  const group = `fleet.identity.parked.${run}`;
+  const applied: string[] = [];
+  let broken = true;
+  const { log, lines } = memoryLog();
+  const consumer = createInboxConsumer({
+    kafka,
+    pool: db.pools.driver,
+    schema: "fleet",
+    consumerName: group,
+    topic: IDENTITY_TOPIC,
+    dlqTopic: DLQ_TOPIC,
+    accepts: { UserSynced: [1], UserDisabled: [1] },
+    handle: async (_client, event) => {
+      if (broken && event.aggregateId === stuck) throw new Error("bug in the handler");
+      applied.push(event.eventId);
+    },
+    log,
+    maxAttempts: 2,
+    maxBackoffMs: 100,
+    parkedRetryMs: 300,
+    maxParkedBackoffMs: 600,
+  });
+  consumers.push(consumer);
+
+  const publisher = relay();
+  const publish = async (userId: string, version: number) => {
+    const eventId = await identityUserEvent(db.admin, { userId, version, state: "ACTIVE" });
+    await drain(publisher);
+    return eventId;
+  };
+  const first = await publish(stuck, 1);
+  const others: string[] = [];
+  for (let i = 0; i < 6; i++) others.push(await publish(randomUUID(), 1));
+  const second = await publish(stuck, 2);
+
+  void consumer.start();
+  await waitFor("the group to pass the failing event", async () => (await groupCaughtUp(group, IDENTITY_TOPIC)) && others.every((id) => applied.includes(id)));
+  const parked = async () =>
+    (await db.admin.query("SELECT event_id, partition_key, last_error FROM fleet.parked_events WHERE consumer_name = $1 ORDER BY id", [group])).rows;
+  const rows = await parked();
+  assert.deepEqual(rows.map((row) => row.event_id), [first, second]);
+  assert.ok(rows.every((row) => row.partition_key === stuck));
+  assert.match(rows[0].last_error, /bug in the handler/);
+  assert.equal(rows[1].last_error, null, "the later event only waits for its turn");
+  assert.ok(lines.some((line) => line.level === "error" && /parked/.test(line.message)));
+  await waitFor("a failed retry", async () => lines.some((line) => line.message === "parked event failed again"));
+  assert.equal(applied.includes(second), false, "never applied ahead of the first");
+
+  broken = false;
+  await waitFor("the parked events to be applied", async () => (await parked()).length === 0);
+  const third = await publish(stuck, 3);
+  await publisher.stop();
+  await waitFor("the key to flow again", async () => applied.includes(third));
+  assert.deepEqual(applied.filter((id) => [first, second, third].includes(id)), [first, second, third]);
+});
+
+test("a poison outbox row is quarantined as FAILED and blocks only its own aggregate until an operator settles it", async () => {
   const poisoned = randomUUID();
   const healthy = randomUUID();
   const big = "x".repeat(2_000_000); // over the producer's message.max.bytes
@@ -269,7 +328,6 @@ test("a poison outbox row is quarantined as FAILED and blocks only its own aggre
   const r = createOutboxRelay({ kafka, pool: db.pools.identity, schema: "identity", log });
   await drain(r);
   const backlog = await r.backlog();
-  await r.stop();
 
   const status = async (eventId: string) => (await db.admin.query("SELECT status FROM identity.outbox_events WHERE event_id = $1", [eventId])).rows[0].status;
   assert.equal(await status(poisonId), "FAILED");
@@ -277,4 +335,19 @@ test("a poison outbox row is quarantined as FAILED and blocks only its own aggre
   assert.equal(await status(healthyId), "PUBLISHED");
   assert.ok(backlog.failed >= 1 && backlog.pending >= 1);
   assert.ok(lines.some((line) => line.level === "error" && /quarantined/.test(line.message)));
+
+  const outbox = createOutboxAdmin(db.pools.identity, "identity");
+  const listed = (await outbox.listFailed(100)).find((event) => event.eventId === poisonId);
+  assert.ok(listed && listed.payloadBytes > 2_000_000);
+  assert.equal(listed.waitingEvents, 1);
+  assert.equal(await outbox.requeue(blockedId), false, "only a quarantined event can be settled");
+  assert.equal(await outbox.requeue(poisonId), true);
+  await drain(r);
+  assert.equal(await status(poisonId), "FAILED", "still too large: quarantined again");
+  assert.equal(await outbox.skip(poisonId), true);
+  assert.equal(await outbox.skip(poisonId), false);
+  await drain(r);
+  await r.stop();
+  assert.equal(await status(poisonId), "SKIPPED");
+  assert.equal(await status(blockedId), "PUBLISHED");
 });

@@ -23,7 +23,7 @@ let migrated = false;
 async function storeReady() {
   if (!migrated) {
     const { rows } = await pool.query<{ ok: boolean }>(
-      "SELECT to_regclass('rides.erasure_requests') IS NOT NULL AS ok",
+      "SELECT to_regclass('rides.parked_events') IS NOT NULL AS ok",
     );
     migrated = rows[0]?.ok === true;
   }

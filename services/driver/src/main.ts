@@ -16,11 +16,9 @@ const app = buildDriverApp({
   verifyInternal: await createInternalTokenVerifier(requireSecret(env, "INTERNAL_TOKEN_PUBLIC_JWK"), "driver"),
   admin: { pool, verifyAdmin: adminKey ? await createInternalTokenVerifier(adminKey, "driver", "admin") : null },
   ready: async () => {
-    // Not ready until the identity projection and online session columns exist.
-    const { rows } = await pool.query(
-      "SELECT count(*)::int AS n FROM information_schema.columns WHERE table_schema = 'fleet' AND table_name = 'drivers' AND column_name IN ('identity_user_version', 'session_generation')",
-    );
-    if (rows[0]?.n !== 2) throw new Error("fleet schema is not migrated");
+    // The inbox consumer needs the newest fleet table; migrations run in order, so every older one is there too.
+    const { rows } = await pool.query<{ ok: boolean }>("SELECT to_regclass('fleet.parked_events') IS NOT NULL AS ok");
+    if (!rows[0]?.ok) throw new Error("fleet schema is not migrated");
   },
   logLevel: env.LOG_LEVEL,
 });

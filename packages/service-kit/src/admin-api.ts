@@ -15,6 +15,25 @@ const VersionNumber = z.number().int().nonnegative();
 /** Every command names the operator; services store it next to what they change. */
 export const AdminCommandSchema = z.strictObject({ operator: z.string().min(1).max(100) });
 
+// --- outbox (every service that publishes events) ---
+
+const AdminFailedEventSchema = z.object({
+  eventId: z.uuid(),
+  eventType: z.string(),
+  aggregateType: z.string(),
+  aggregateId: z.uuid(),
+  aggregateVersion: VersionNumber,
+  topic: z.string(),
+  attempts: z.number().int(),
+  payloadBytes: z.number().int(),
+  /** Later events of the same aggregate that wait behind this one. */
+  waitingEvents: z.number().int(),
+  createdAt: Timestamp,
+});
+
+export const AdminFailedEventListSchema = z.object({ items: z.array(AdminFailedEventSchema) });
+export const AdminOutboxCommandResultSchema = z.object({ eventId: z.uuid(), status: z.enum(["PENDING", "SKIPPED"]) });
+
 // --- ride ---
 
 const AdminRideSummarySchema = z.object({
@@ -150,6 +169,7 @@ export const AdminUserSchema = z.object({
 
 export const PersonalDataSchema = z.record(z.string(), z.unknown());
 
+export type AdminFailedEvent = z.infer<typeof AdminFailedEventSchema>;
 export type AdminRideSummary = z.infer<typeof AdminRideSummarySchema>;
 export type AdminRideDetail = z.infer<typeof AdminRideDetailSchema>;
 export type AdminRideStats = z.infer<typeof AdminRideStatsSchema>;

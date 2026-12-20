@@ -5,10 +5,12 @@ import {
   RouteMatrixResultSchema,
   createServiceApp,
   parseBody,
+  registerOutboxAdminRoutes,
   requireInternalAuth,
   requireServiceAuth,
   requireUser,
   type InternalTokenVerifier,
+  type OutboxOperations,
 } from "@uber-clone/service-kit";
 import type { FastifyBaseLogger } from "fastify";
 import { z } from "zod";
@@ -26,8 +28,8 @@ export interface RoutingPricingAppDeps {
   takeMatrixBudget: (elements: number) => boolean;
   /** Verifies marketplace-issued service tokens; null without its key (503). */
   verifyMarketplace: InternalTokenVerifier | null;
-  /** Privacy export for the admin service; absent: the route does not exist. */
-  admin?: { verifyAdmin: InternalTokenVerifier | null; personalData: (userId: string) => Promise<Record<string, unknown>> };
+  /** Privacy export and quarantined events for the admin service; absent: the routes do not exist. */
+  admin?: { verifyAdmin: InternalTokenVerifier | null; personalData: (userId: string) => Promise<Record<string, unknown>>; outbox: OutboxOperations };
   ready?: () => Promise<void>;
   logLevel?: string;
 }
@@ -88,6 +90,7 @@ export function buildRoutingPricingApp(deps: RoutingPricingAppDeps) {
 
   const admin = deps.admin;
   if (admin) {
+    registerOutboxAdminRoutes(app, admin.verifyAdmin, admin.outbox);
     app.get("/internal/v1/admin/personal-data", async (request) => {
       await requireServiceAuth(request, admin.verifyAdmin, "admin:read");
       const { userId } = parseBody(z.strictObject({ userId: z.uuid() }), request.query ?? {});

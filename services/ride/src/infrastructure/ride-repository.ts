@@ -159,22 +159,23 @@ export async function monthlyStats(db: Db, riderId: string, months: number, time
   }));
 }
 
+/** Applies only to the version the caller decided on; null when the ride has moved since (it was read without its row lock). */
 export async function transition(
   client: pg.ClientBase,
-  rideId: string,
+  ride: Pick<RideRecord, "id" | "version">,
   to: RideState,
   assignedDriverId?: string,
-): Promise<RideRecord> {
+): Promise<RideRecord | null> {
   const { rows } = await client.query(
     `UPDATE rides.rides
      SET state = $2, version = version + 1, updated_at = now(),
          assigned_driver_id = COALESCE($3, assigned_driver_id),
          search_started_at = CASE WHEN $2 = 'SEARCHING' AND search_started_at IS NULL THEN now() ELSE search_started_at END,
          completed_at = CASE WHEN $2 = 'COMPLETED' THEN now() ELSE completed_at END
-     WHERE id = $1 RETURNING ${COLUMNS}`,
-    [rideId, to, assignedDriverId ?? null],
+     WHERE id = $1 AND version = $4 RETURNING ${COLUMNS}`,
+    [ride.id, to, assignedDriverId ?? null, ride.version],
   );
-  return toRide(rows[0]!);
+  return rows[0] ? toRide(rows[0]) : null;
 }
 
 /**

@@ -82,9 +82,9 @@ function connectedProducer(): Promise<Producer> {
 let migrated = false;
 async function storeReady() {
   if (!migrated) {
-    const location = await locationPool.query<{ ok: boolean }>("SELECT to_regclass('location.driver_ride_holds') IS NOT NULL AS ok");
+    const location = await locationPool.query<{ ok: boolean }>("SELECT to_regclass('location.parked_events') IS NOT NULL AS ok");
     const dispatch = await dispatchPool.query<{ ok: boolean }>(
-      "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'dispatch' AND table_name = 'dispatch_jobs' AND column_name = 'tried_driver_ids') AS ok",
+      "SELECT to_regclass('dispatch.parked_events') IS NOT NULL AS ok",
     );
     migrated = location.rows[0]?.ok === true && dispatch.rows[0]?.ok === true;
   }

@@ -6,6 +6,7 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
 
 import { EventEnvelopeSchema } from "@uber-clone/contracts";
+import { withTransaction } from "@uber-clone/db";
 import {
   DELEGATED_TOKEN_HEADER,
   INTERNAL_TOKEN_HEADER,
@@ -25,6 +26,7 @@ import { createUserService } from "../../../services/identity/src/application/us
 import { buildIdentityApp } from "../../../services/identity/src/presentation/http.ts";
 import { createRideService, type RideService } from "../../../services/ride/src/application/rides.ts";
 import { createPricingClient } from "../../../services/ride/src/infrastructure/pricing-client.ts";
+import { transition } from "../../../services/ride/src/infrastructure/ride-repository.ts";
 import { buildRideApp } from "../../../services/ride/src/presentation/http.ts";
 import { createQuoteService } from "../../../services/routing-pricing/src/application/quotes.ts";
 import { createSurgeReader } from "../../../services/routing-pricing/src/infrastructure/surge-reader.ts";
@@ -241,6 +243,11 @@ test("concurrent identical bookings create one ride; IDOR; cancel rules, version
     [0, null, "AWAITING_PAYMENT", "RIDER", null],
     [1, "AWAITING_PAYMENT", "CANCELLED", "RIDER", "changed plans"],
   ]);
+
+  // Even without the row lock, a decision taken on an older version writes nothing.
+  assert.equal(await withTransaction(db.pools.ride, (client) => transition(client, { id: rideId!, version: 0 }, "SEARCHING")), null);
+  const after = await db.admin.query("SELECT state, version::int FROM rides.rides WHERE id = $1", [rideId]);
+  assert.deepEqual(after.rows[0], { state: "CANCELLED", version: 1 });
 });
 
 test("without a dispatcher booking fails closed before any quote read or ride (no card hold for an unservable ride)", async () => {

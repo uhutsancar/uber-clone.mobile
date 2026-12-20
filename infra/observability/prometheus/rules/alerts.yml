@@ -33,6 +33,31 @@ groups:
         annotations:
           summary: "GPS consumer group {{ $labels.group }} is about {{ $value | humanize }} s behind"
           runbook: "infra/RUNBOOK.md#consumer-lag"
+      - alert: ConsumerPartitionStuck
+        # Messages wait but the committed offset stands still: a failing message, or no consumer at all.
+        expr: |
+          kafka_consumer_group_lag_ratio{group=~"(rides|fleet|payments|location|dispatch|realtime|analytics)[.].+"} > 0
+            and changes(kafka_consumer_group_offset_ratio[5m]) == 0
+        for: 3m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.group }} stands still on {{ $labels.topic }}/{{ $labels.partition }} with {{ $value }} messages waiting"
+          runbook: "infra/RUNBOOK.md#consumer-lag"
+      - alert: ConsumerLagHigh
+        expr: |
+          sum by (group, topic) (kafka_consumer_group_lag_ratio{topic!="location.gps.v1", group=~"(rides|fleet|payments|location|dispatch|realtime|analytics)[.].+"} > 0) > 500
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.group }} is {{ $value }} messages behind on {{ $labels.topic }}"
+          runbook: "infra/RUNBOOK.md#consumer-lag"
+      - alert: ConsumerEventsParked
+        expr: max by (job, group) (inbox_parked) > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.group }} has {{ $value }} parked events: their rides, drivers or payments wait"
+          runbook: "infra/RUNBOOK.md#parked-events"
       - alert: AnalyticsStale
         # Also when no worker reports at all (stopped or crashed).
         expr: max(analytics_healthy) < 1 or max(analytics_window_delay_seconds) > 75 or absent(analytics_healthy)

@@ -9,6 +9,7 @@ import { ROOT_CONTEXT, SpanKind, SpanStatusCode, context, metrics, propagation, 
 const tracer = trace.getTracer("@uber-clone/kafka");
 const meter = metrics.getMeter("@uber-clone/kafka");
 const consumed = meter.createCounter("messaging.consumer.messages", { description: "Consumed messages by group, topic and outcome" });
+const retries = meter.createCounter("messaging.consumer.retries", { description: "Failed attempts by group and topic" });
 const processDuration = meter.createHistogram("messaging.process.duration", { unit: "ms", description: "Time to apply one event or batch" });
 const published = meter.createCounter("outbox.events.published", { description: "Outbox relay sends by schema and outcome" });
 const MAX_LINKS = 32;
@@ -76,4 +77,5 @@ export async function publishEvent<T>(topic: string, traceparent: unknown, work:
 }
 
 export const countConsumed = (group: string, topic: string, outcome: string, count = 1) => consumed.add(count, { group, topic, outcome });
+export const countRetry = (group: string, topic: string) => retries.add(1, { group, topic });
 export const countPublished = (schema: string, outcome: "ok" | "retry" | "poison") => published.add(1, { schema, outcome });

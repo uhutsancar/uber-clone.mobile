@@ -217,8 +217,8 @@ A ride can be cancelled from any state before `IN_PROGRESS`. Every transition is
 <summary><b>Reliability: outbox, inbox, idempotency and fencing</b></summary>
 <br/>
 
-- **Transactional outbox.** A service writes its state change and its event in one Postgres transaction. A relay leases rows with `FOR UPDATE SKIP LOCKED` and publishes them with an idempotent `acks=all` producer. It keeps per-aggregate order: a later event waits until the earlier one is published.
-- **Inbox per consumer.** Marking an event processed and applying its effect happen in one transaction, and the Kafka offset is committed only after that. Malformed or unknown events go to `<topic>.dlq` with the source partition and offset. On a transient error the consumer backs off on the same message instead of skipping the partition.
+- **Transactional outbox.** A service writes its state change and its event in one Postgres transaction. A relay leases rows with `FOR UPDATE SKIP LOCKED` and publishes them with an idempotent `acks=all` producer. It keeps per-aggregate order: a later event waits until the earlier one is published. An event Kafka refuses for good is quarantined, and an operator requeues or skips it with an audited command.
+- **Inbox per consumer.** Marking an event processed and applying its effect happen in one transaction, and the Kafka offset is committed only after that. Malformed or unknown events go to `<topic>.dlq` with the source partition and offset. On a transient error the consumer backs off on the same message. If it keeps failing, that event and the later ones of its key are parked and retried in order, while the other rides on the partition move on.
 - **At-least-once delivery, applied once per consumer.** Nothing here claims global exactly-once.
 - **Idempotent commands.** Booking and cancelling require an `Idempotency-Key`. Repeating a command returns the original result. Driver offers use fencing tokens, so an expired or replaced offer cannot be accepted.
 - **One ride per rider, one trip per driver.** Partial unique indexes and an active-assignment table enforce both in the database, not only in code.
@@ -296,7 +296,7 @@ Dispatch scores at most 10 candidates: `0.65 ETA + 0.15 distance + 0.10 idle tim
 - OpenTelemetry traces, metrics and logs over OTLP. Traces carry through Kafka: the producer span travels in the event envelope, and consumer spans attach to it.
 - One trace follows a GPS upload from the gateway through identity, driver and marketplace, including Postgres and Redis.
 - Prometheus, Tempo, Loki and Grafana are provisioned with three dashboards (Platform, Marketplace, Events and money).
-- Nine alert rules (outbox backlog, payments stuck in `UNKNOWN`, GPS consumer lag, stale analytics, DB pool waits, Redis evictions, slow nearby search, error budget burn…), each with `promtool` unit tests.
+- Twelve alert rules (outbox backlog, payments stuck in `UNKNOWN`, consumer lag and stuck partitions, parked events, stale analytics, DB pool waits, Redis evictions, slow nearby search, error budget burn…), each with `promtool` unit tests.
 
 </details>
 

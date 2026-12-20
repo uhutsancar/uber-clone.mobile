@@ -1,6 +1,8 @@
 import {
   AdminDriverListSchema,
   AdminDriverSchema,
+  AdminFailedEventListSchema,
+  AdminOutboxCommandResultSchema,
   AdminPaymentListSchema,
   AdminPaymentSchema,
   AdminRideDetailSchema,
@@ -9,6 +11,9 @@ import {
   AdminUserSchema,
   AdminZoneListSchema,
   PersonalDataSchema,
+  createInternalTokenSigner,
+  createServiceClient,
+  type ServiceAudience,
   type ServiceClient,
 } from "@uber-clone/service-kit";
 
@@ -19,6 +24,21 @@ export interface UpstreamClients {
   payment: ServiceClient;
   marketplace: ServiceClient;
   "routing-pricing": ServiceClient;
+}
+
+/** The services with an outbox relay. */
+export const OUTBOX_OWNERS = ["identity", "driver", "ride", "payment", "routing-pricing"] as const satisfies readonly (keyof UpstreamClients)[];
+export type OutboxOwner = (typeof OUTBOX_OWNERS)[number];
+
+/** One client per owning service, signed with this service's own key. */
+export async function createUpstreamClients(origins: Record<keyof UpstreamClients, string>, privateJwk: string, timeoutMs: number): Promise<UpstreamClients> {
+  const sign = await createInternalTokenSigner(privateJwk, "admin");
+  return Object.fromEntries(
+    Object.entries(origins).map(([name, origin]) => [
+      name,
+      createServiceClient({ origin, audience: name as ServiceAudience, sign, caller: "admin", timeoutMs }),
+    ]),
+  ) as unknown as UpstreamClients;
 }
 
 type Query = Record<string, string | number | undefined>;
@@ -50,6 +70,11 @@ export function createUpstreams(clients: UpstreamClients) {
       clients.driver("GET", withQuery(`${base}/drivers`, query), "admin:read", AdminDriverListSchema, { requestId }),
     changeEligibility: (driverId: string, body: object, requestId: string) =>
       clients.driver("POST", `${base}/drivers/${driverId}/eligibility`, "admin:write", AdminDriverSchema, { requestId, body }),
+
+    failedEvents: (service: OutboxOwner, requestId: string) =>
+      clients[service]("GET", `${base}/outbox/failed`, "admin:read", AdminFailedEventListSchema, { requestId }),
+    outboxCommand: (service: OutboxOwner, eventId: string, command: "requeue" | "skip", body: object, requestId: string) =>
+      clients[service]("POST", `${base}/outbox/${eventId}/${command}`, "admin:write", AdminOutboxCommandResultSchema, { requestId, body }),
 
     zones: (requestId: string) => clients.marketplace("GET", `${base}/zones`, "admin:read", AdminZoneListSchema, { requestId }),
 

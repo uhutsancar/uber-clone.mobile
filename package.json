@@ -43,6 +43,7 @@
     "core:up": "node infra/scripts/core-up.mjs",
     "core:logs": "docker compose --profile core logs --tail 100",
     "admin:operators": "docker compose exec admin node services/admin/src/cli.ts",
+    "admin:outbox": "docker compose exec admin node services/admin/src/cli.ts outbox",
     "ops:up": "docker compose --profile ops up -d --wait otel-collector prometheus tempo loki grafana",
     "ops:down": "docker compose --profile ops rm -sf otel-collector prometheus tempo loki grafana",
     "ops:test-rules": "docker run --rm --entrypoint promtool -v ./infra/observability/prometheus:/etc/prometheus:ro prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c test rules /etc/prometheus/rules/alerts.test.yml",

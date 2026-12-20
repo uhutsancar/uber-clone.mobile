@@ -1,4 +1,4 @@
-import { createPool, loadDbConfig, scheduleRetention } from "@uber-clone/db";
+import { createOutboxAdmin, createPool, loadDbConfig, scheduleRetention } from "@uber-clone/db";
 import { createKafkaFromEnv, createOutboxRelay } from "@uber-clone/kafka";
 import { createInternalTokenVerifier, intFromEnv, readSecret, redisOptionsFromEnv, requireSecret, startService } from "@uber-clone/service-kit";
 import { Redis } from "ioredis";
@@ -51,6 +51,7 @@ const app = buildRoutingPricingApp({
   admin: {
     verifyAdmin: adminKey ? await createInternalTokenVerifier(adminKey, "routing-pricing", "admin") : null,
     personalData: (userId) => personalData(pool, userId),
+    outbox: createOutboxAdmin(pool, "pricing"),
   },
   ready: async () => {
     // Not ready until the quote detail columns exist.

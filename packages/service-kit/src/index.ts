@@ -32,6 +32,8 @@ export {
   AdminDriverListSchema,
   AdminDriverSchema,
   AdminEligibilityCommandSchema,
+  AdminFailedEventListSchema,
+  AdminOutboxCommandResultSchema,
   AdminPaymentListSchema,
   AdminPaymentSchema,
   AdminRefundCommandSchema,
@@ -46,6 +48,7 @@ export {
 } from "./admin-api.ts";
 export type {
   AdminDriver,
+  AdminFailedEvent,
   AdminPayment,
   AdminRideDetail,
   AdminRideStats,
@@ -54,6 +57,8 @@ export type {
   AdminZone,
   PersonalData,
 } from "./admin-api.ts";
+export { registerOutboxAdminRoutes } from "./outbox-admin.ts";
+export type { OutboxOperations } from "./outbox-admin.ts";
 export { ResolvedUserSchema } from "./identity-api.ts";
 export type { ResolvedUser } from "./identity-api.ts";
 export { InternalQuoteSchema } from "./pricing-api.ts";

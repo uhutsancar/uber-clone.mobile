@@ -343,6 +343,15 @@
           },
           "expr": "sum by (schema) (outbox_failed)",
           "legendFormat": "failed {{schema}}"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (group) (inbox_parked)",
+          "legendFormat": "parked {{group}}"
         }
       ],
       "fieldConfig": {

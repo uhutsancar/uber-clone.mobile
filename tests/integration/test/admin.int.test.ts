@@ -8,7 +8,7 @@ import { after, before, test } from "node:test";
 
 import { createClerkVerifier } from "@uber-clone/clerk-auth";
 import { IDENTITY_TOPIC, type EventEnvelope } from "@uber-clone/contracts";
-import { appendOutboxEvent, eventLogRetention, runRetention, withTransaction } from "@uber-clone/db";
+import { appendOutboxEvent, createOutboxAdmin, eventLogRetention, runRetention, withTransaction } from "@uber-clone/db";
 import {
   INTERNAL_TOKEN_HEADER,
   createInternalTokenSigner,
@@ -19,7 +19,9 @@ import {
 import type { FastifyInstance } from "fastify";
 import { Redis } from "ioredis";
 
-import { createUpstreams, type UpstreamClients } from "../../../services/admin/src/application/upstreams.ts";
+import { createAudit } from "../../../services/admin/src/application/audit.ts";
+import { createOutboxDesk } from "../../../services/admin/src/application/outbox.ts";
+import { createUpstreamClients, createUpstreams, type UpstreamClients } from "../../../services/admin/src/application/upstreams.ts";
 import type { OperatorRole } from "../../../services/admin/src/domain/access.ts";
 import { grantOperator, revokeOperator } from "../../../services/admin/src/infrastructure/admin-repository.ts";
 import { buildAdminApp, type AdminAppDeps } from "../../../services/admin/src/presentation/http.ts";
@@ -157,7 +159,7 @@ before(async () => {
         createMatrix: () => null,
         takeMatrixBudget: () => true,
         verifyMarketplace: null,
-        admin: { verifyAdmin: await verifyAdmin("routing-pricing"), personalData: (userId) => quotesOf(db.pools.pricing, userId) },
+        admin: { verifyAdmin: await verifyAdmin("routing-pricing"), personalData: (userId) => quotesOf(db.pools.pricing, userId), outbox: createOutboxAdmin(db.pools.pricing, "pricing") },
         logLevel: "error",
       }),
       apps,
@@ -188,15 +190,7 @@ after(async () => {
 
 // --- helpers ---
 
-async function clientsSignedBy(privateJwk: string): Promise<UpstreamClients> {
-  const sign = await createInternalTokenSigner(privateJwk, "admin");
-  return Object.fromEntries(
-    Object.entries(origins).map(([name, origin]) => [
-      name,
-      createServiceClient({ origin, audience: name as ServiceAudience, sign, caller: "admin", timeoutMs: 3_000 }),
-    ]),
-  ) as unknown as UpstreamClients;
-}
+const clientsSignedBy = (privateJwk: string) => createUpstreamClients(origins, privateJwk, 3_000);
 
 const get = (path: string, token?: string) => call(consoleUrl, path, { token });
 const post = (path: string, json: unknown, token?: string) => call(consoleUrl, path, { method: "POST", json, token });
@@ -529,6 +523,57 @@ test("exact ride locations are erased for a deleted account and after the retent
   await db.admin.query("UPDATE rides.rides SET state = 'NO_DRIVER_FOUND' WHERE id = $1", [live]);
   await runRetention(db.pools.ride, "rides", RIDE_RETENTION);
   assert.equal((await read(live)).erased, true, "erased once it has ended");
+});
+
+test("quarantined events: listed from every service, requeued or skipped through their owner, and audited", async () => {
+  const quarantine = (pool: typeof db.pools.identity, schema: string, aggregateId: string, aggregateVersion: number) =>
+    withTransaction(pool, async (client) => {
+      const eventId = await appendOutboxEvent(client, schema, {
+        eventType: "Quarantined",
+        aggregateType: "test",
+        aggregateId,
+        aggregateVersion,
+        topic: "it.quarantine",
+        partitionKey: aggregateId,
+        producer: "it-admin",
+        correlationId: "it-quarantine",
+        payload: {},
+      });
+      await client.query(`UPDATE ${schema}.outbox_events SET status = 'FAILED' WHERE event_id = $1`, [eventId]);
+      return eventId;
+    });
+  const userEvent = await quarantine(db.pools.identity, "identity", randomUUID(), 1);
+  const rideEvent = await quarantine(db.pools.ride, "rides", randomUUID(), 1);
+  const quoteEvent = await quarantine(db.pools.pricing, "pricing", randomUUID(), 1);
+  const status = async (schema: string, eventId: string) =>
+    (await db.admin.query(`SELECT status FROM ${schema}.outbox_events WHERE event_id = $1`, [eventId])).rows[0].status;
+
+  const operator = { subject: "cli", name: "cli", role: "ADMIN" as const };
+  const audit = createAudit({ pool: db.pools.admin, log: log.log });
+  const desk = createOutboxDesk({ upstreams: deps.upstreams, audit, operator });
+  const { events, unreachable } = await desk.listFailed();
+  assert.deepEqual(unreachable, []);
+  const services = Object.fromEntries(events.map((event) => [event.eventId, event.service]));
+  assert.deepEqual([services[userEvent], services[rideEvent], services[quoteEvent]], ["identity", "ride", "routing-pricing"]);
+
+  await desk.requeue(userEvent);
+  await desk.skip(rideEvent, "payload can never be published");
+  assert.equal(await status("identity", userEvent), "PENDING");
+  assert.equal(await status("rides", rideEvent), "SKIPPED");
+  assert.equal(await status("pricing", quoteEvent), "FAILED");
+  assert.deepEqual((await auditOf(userEvent)).map((row) => [row.action, row.outcome]), [["outbox.requeue", "REQUESTED"], ["outbox.requeue", "SUCCEEDED"]]);
+  const [requested] = await auditOf(rideEvent);
+  assert.equal(requested.action, "outbox.skip");
+  assert.equal(requested.details.reason, "payload can never be published");
+  assert.equal(requested.details.service, "ride");
+
+  await assert.rejects(desk.skip(rideEvent, "again"), /no quarantined event/);
+  await assert.rejects(deps.upstreams.outboxCommand("ride", rideEvent, "skip", { operator: "cli" }, "it"), { status: 409, code: "event_not_failed" });
+
+  // Signed by someone else's key: nobody answers, and the list says so instead of looking empty.
+  const stranger = createOutboxDesk({ upstreams: createUpstreams(await clientsSignedBy(gatewayKeys.privateJwk)), audit, operator });
+  assert.deepEqual(await stranger.listFailed(), { events: [], unreachable: ["identity", "driver", "ride", "payment", "routing-pricing"] });
+  await db.admin.query("DELETE FROM pricing.outbox_events WHERE event_id = $1", [quoteEvent]);
 });
 
 test("published events and dedup rows are removed after their periods; pending events never are", async () => {

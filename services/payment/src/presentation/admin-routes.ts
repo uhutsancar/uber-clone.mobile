@@ -1,3 +1,4 @@
+import { createOutboxAdmin } from "@uber-clone/db";
 import {
   AdminCommandSchema,
   AdminPaymentListSchema,
@@ -5,6 +6,7 @@ import {
   AdminRefundCommandSchema,
   HttpError,
   parseBody,
+  registerOutboxAdminRoutes,
   requireServiceAuth,
   type InternalTokenVerifier,
 } from "@uber-clone/service-kit";
@@ -29,6 +31,8 @@ export function registerAdminRoutes(
     if (!payment) throw new HttpError(404, "payment_not_found", "Payment not found");
     return AdminPaymentSchema.parse(payment);
   };
+
+  registerOutboxAdminRoutes(app, deps.verifyAdmin, createOutboxAdmin(deps.pool, "payments"));
 
   app.get("/internal/v1/admin/payments", async (request) => {
     await requireServiceAuth(request, deps.verifyAdmin, "admin:read");

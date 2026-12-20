@@ -81,6 +81,56 @@ tests:
               runbook: "infra/RUNBOOK.md#consumer-lag"
   - interval: 15s
     input_series:
+      # Stuck: 3 messages wait from 5m on and the offset never moves again.
+      - series: 'kafka_consumer_group_lag_ratio{group="payments.ride-saga",topic="rides.lifecycle.v1",partition="2"}'
+        values: "0x20 3x40"
+      - series: 'kafka_consumer_group_offset_ratio{group="payments.ride-saga",topic="rides.lifecycle.v1",partition="2"}'
+        values: "0+1x20 20x40"
+      # Behind but moving: high lag, never stuck.
+      - series: 'kafka_consumer_group_lag_ratio{group="rides.payment-projection",topic="payments.lifecycle.v1",partition="0"}'
+        values: "0x20 900x40"
+      - series: 'kafka_consumer_group_offset_ratio{group="rides.payment-projection",topic="payments.lifecycle.v1",partition="0"}'
+        values: "0+5x60"
+      # Not one of ours (a throwaway group).
+      - series: 'kafka_consumer_group_lag_ratio{group="infra-smoke",topic="rides.lifecycle.v1",partition="0"}'
+        values: "9000x60"
+      - series: 'kafka_consumer_group_offset_ratio{group="infra-smoke",topic="rides.lifecycle.v1",partition="0"}'
+        values: "1x60"
+      - series: 'inbox_parked{job="payment",group="payments.ride-saga"}'
+        values: "0x20 2x40"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ConsumerPartitionStuck
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: ConsumerPartitionStuck
+        exp_alerts:
+          - exp_labels: { severity: critical, group: payments.ride-saga, topic: rides.lifecycle.v1, partition: "2" }
+            exp_annotations:
+              summary: "payments.ride-saga stands still on rides.lifecycle.v1/2 with 3 messages waiting"
+              runbook: "infra/RUNBOOK.md#consumer-lag"
+      - eval_time: 6m
+        alertname: ConsumerLagHigh
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: ConsumerLagHigh
+        exp_alerts:
+          - exp_labels: { severity: warning, group: rides.payment-projection, topic: payments.lifecycle.v1 }
+            exp_annotations:
+              summary: "rides.payment-projection is 900 messages behind on payments.lifecycle.v1"
+              runbook: "infra/RUNBOOK.md#consumer-lag"
+      - eval_time: 6m
+        alertname: ConsumerEventsParked
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: ConsumerEventsParked
+        exp_alerts:
+          - exp_labels: { severity: warning, job: payment, group: payments.ride-saga }
+            exp_annotations:
+              summary: "payments.ride-saga has 2 parked events: their rides, drivers or payments wait"
+              runbook: "infra/RUNBOOK.md#parked-events"
+  - interval: 15s
+    input_series:
       - series: 'up{job="otel-collector"}'
         values: "1x10"
     alert_rule_test:

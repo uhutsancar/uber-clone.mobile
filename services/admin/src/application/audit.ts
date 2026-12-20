@@ -1,5 +1,4 @@
 import { HttpError, ServiceCallError } from "@uber-clone/service-kit";
-import type { FastifyBaseLogger } from "fastify";
 import type pg from "pg";
 
 import { writeAudit, type AuditEntry } from "../infrastructure/admin-repository.ts";
@@ -15,7 +14,7 @@ export function toHttpError(error: unknown): unknown {
   return new HttpError(502, "dependency_unavailable", "The owning service is unavailable or refused this service's credentials");
 }
 
-export function createAudit(deps: { pool: pg.Pool; log: FastifyBaseLogger }) {
+export function createAudit(deps: { pool: pg.Pool; log: { error(details: object, message: string): void } }) {
   async function record(context: AuditContext, outcome: AuditEntry["outcome"], details = context.details) {
     try {
       await writeAudit(deps.pool, { ...context, outcome, details });
