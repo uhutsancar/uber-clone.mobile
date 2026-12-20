@@ -55,12 +55,13 @@ x-otel: &otel
   OTEL_SEMCONV_STABILITY_OPT_IN: http
   DEPLOYMENT_ENVIRONMENT: ${DEPLOYMENT_ENVIRONMENT:-local}
 
-# Shared by every core service: read-only root, no Linux capability is kept, and secrets are
-# mounted as files, never put in the environment.
+# Shared by every core service: no Linux capability is kept, and secrets are mounted as files,
+# never put in the environment. Not `read_only`: Compose copies secrets that come from .env into
+# the container and refuses to do that on a read-only root. The code belongs to root and the
+# process runs as `node`, so it cannot change itself; the Helm chart does use a read-only root.
 x-core-service: &core-service
   profiles: ["core"]
   init: true
-  read_only: true
   tmpfs: [/tmp]
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
